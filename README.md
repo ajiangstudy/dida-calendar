@@ -1,88 +1,104 @@
 # Dida Calendar
 
-**把滴答清单（Dida365 / TickTick）任务带进 Obsidian 原生日历，但不接管你的知识库。**
+English | [简体中文](./README.zh-CN.md)
 
-Dida Calendar is a lightweight, native-feeling Dida365 / TickTick calendar and task companion for Obsidian. Dida365 / TickTick stays the source of truth for tasks; Obsidian serves as your calendar, note-taking, and weekly review workspace.
+**Bring your Dida365 / TickTick tasks into a native Obsidian calendar without taking over your vault.**
 
-## 设计原则
+Dida Calendar is a lightweight, native-feeling Dida365 / TickTick calendar and task companion for Obsidian. Dida365 / TickTick remains the source of truth for tasks, while Obsidian serves as your calendar, note-taking, and weekly review workspace.
 
-- **小而美**：聚焦日历、当天任务、任务摘要、周报与 NOTE 双向同步，不堆叠非必要功能。
-- **原生优先**：基于 Obsidian `ItemView`、Vault API 与 `SecretStorage`，不依赖 Calendar、Tasks、Dataview 或 Templater。
-- **数据边界清楚**：普通任务保存在滴答清单云端；NOTE 同步为普通 Markdown 文件；插件绝不扫描并自动上传整个 Vault 的普通笔记。
-- **不破坏原文**：绝不调用 `vault.delete()`，绝不覆盖已有文件；周报归档与任务描述双向镜像严格限定在 `<!-- dida:... -->` 插件标记区块内。
+## Design Principles
 
-## 核心功能
+- **Focused & lightweight**: Calendar views, daily tasks, task summaries, weekly reports, and opt-in NOTE sync—without unnecessary bloat.
+- **Native Obsidian APIs**: Built on Obsidian's `ItemView`, Vault API, and `SecretStorage`, with zero runtime dependencies (no Calendar, Tasks, Dataview, or Templater required).
+- **Clear data boundaries**: Regular tasks live in Dida365 / TickTick; only a single user-selected NOTE list syncs as Markdown; regular vault notes are never scanned or auto-uploaded.
+- **Non-destructive by design**: Never calls `vault.delete()` and never overwrites existing files; weekly archives and task description mirrors are strictly scoped inside `<!-- dida:... -->` plugin-managed blocks.
 
-### 独立日历与任务视图
-- **日 / 周 / 月 / 摘要** 四大内置视图，并支持将常用筛选保存为**自定义视图**固定到顶部切换栏。
-- **月视图**：内置 1900–2100 农历、节气与公历/农历节日标签，显示 ISO 周数列（点击打开或创建周报），跨天任务按泳道横条排布；单日溢出显示 `+N` 按钮，点击即可弹出当天完整任务列表。
-- **周 / 日视图**：带全天条区、当前时刻红线与自动定位滚动；默认聚焦工作时段并在出现早晚时段外任务时自动扩展小时范围；支持拖动空白时段创建任务、拖动任务调整日期与时段。
-- **摘要视图**：按日期范围、清单、标签、状态（按范围自动拉取已完成任务）与优先级多维筛选，支持分组折叠、进度条及一键导出 Markdown 摘要。
-- **清单筛选**：支持按滴答清单颜色药丸筛选，默认折叠保持界面清爽。
+## Features
 
-### 任务管理与笔记关联
-- 直接使用滴答清单 / TickTick 的 `dp_` API 口令连接，保存在 Obsidian `SecretStorage` 中。
-- 支持添加、完成、修改任务（标题、描述、标签、优先级、全天/时间段、重复规则），任务颜色跟随所属清单，完成重复任务后自动刷新至下一次循环。
-- 任务可关联 Vault 中的任意 Markdown 笔记（`FuzzySuggestModal` 模糊搜索）；支持任务描述与关联笔记管理区块互同步；监听 Vault 重命名自动维护关联路径。
+### Native Calendar & Summary Views
+- **Four built-in views**: **Day**, **Week**, **Month**, and **Summary**, plus pinnable **Custom Views** for saved filters.
+- **Month view**: Built-in 1900–2100 Chinese lunar dates, solar terms, and holidays; ISO week numbers (click to open or create the weekly report); multi-day task span lanes; clickable `+N` overflow badge to open the full day task modal (`DayTasksModal`).
+- **Week & Day views**: Compact all-day strip, current-time indicator line with auto-scroll, automatic timeline expansion when early/late timed tasks exist, drag-to-create on empty time slots, and drag-and-drop rescheduling.
+- **Summary view**: Filter by date range, project list, tag, status (fetches completed tasks per range), and priority; collapsible groups, completion progress bar, and one-click Markdown summary export.
+- **Project list filter**: Collapsible list filter pills tinted with each project's color.
 
-### 工作周报
-- 支持自定义周报目录、命名模板（默认 `{weekYear}W{weekNo}-{suffix}`，采用 ISO 8601 周数）和默认后缀。
-- 按所选周拉取已完成任务并按清单分组归档，仅更新 `<!-- dida:weekly-completed:start -->` 与 `<!-- dida:weekly-completed:end -->` 之间的区块，不触碰手写内容。
+### Task Management & Note Linking
+- Connect directly with a Dida365 / TickTick `dp_` API token stored securely in Obsidian's `SecretStorage`.
+- Create, edit, and complete tasks (title, description, tags, priority, all-day or timed range, recurrence rules); recurring tasks refresh automatically to the next cycle upon completion.
+- Link any task to a Markdown note in your vault via Obsidian's native fuzzy search (`FuzzySuggestModal`); mirror task descriptions to a managed block inside the linked note; automatically track vault file renames.
 
-### 滴答 NOTE 双向同步
-- 仅同步用户在设置中选定的单个「笔记（NOTE）」清单，导入到自定义 Vault 目录（默认 `滴答同步/笔记/`）。
-- 基于 NOTE ID、文件路径与共同内容哈希跟踪变更，支持后台定时同步与状态栏快捷触发。
-- 双方同时修改时保留双方内容并标记冲突，整理完成后下次同步直接推送并解除冲突；包含暂不支持的 Obsidian 专有语法（双链、嵌入、本地图片、YAML 属性、Callout、表格、代码块等）时跳过上传并保留本地原文。
+### Weekly Reports
+- Customizable report folder, filename template (default `{weekYear}W{weekNo}-{suffix}` using ISO 8601 week numbering), and suffix.
+- Archives completed tasks for the selected week grouped by project list inside `<!-- dida:weekly-completed:start -->` / `<!-- dida:weekly-completed:end -->` markers without touching surrounding manual notes.
 
-## 网络使用与隐私说明（Network & Privacy Disclosure）
+### Two-Way Dida NOTE Sync
+- Syncs only a single user-chosen `NOTE` project list into a dedicated vault folder (default `滴答同步/笔记/`).
+- Tracks each note by remote NOTE ID, file path, and last common content hash; supports background auto-sync and quick sync from the status bar.
+- Preserves both sides on simultaneous edits without silent overwrites; skips uploading local files containing unsupported Obsidian-specific syntax (wikilinks, embeds, local images, YAML frontmatter, callouts, tables, code blocks, etc.) while keeping local content intact.
 
-为实现任务、周报与 NOTE 同步，本插件仅在用户主动配置 API 口令后，通过 Obsidian 的 `requestUrl` 与用户所选区域的官方滴答清单 / TickTick Open API 通信：
+## Installation
 
-- 中国区（滴答清单）：`https://api.dida365.com/open/v1`
-- 国际版（TickTick）：`https://api.ticktick.com/open/v1`
+### From Obsidian Community Plugins (Recommended)
+1. Open Obsidian **Settings → Community plugins → Browse**.
+2. Search for **Dida Calendar**.
+3. Click **Install**, then **Enable**.
 
-说明：
-- 插件不包含任何遥测、统计、广告或第三方中转服务器；
-- API 口令仅保存在 Obsidian 本地的 `SecretStorage`（固定内部键名），不写入 `data.json`；
-- 本地缓存拆分为轻量的设置文件 `data.json` 与独立任务缓存 `cache.json`（均位于插件目录内，不会写入你的笔记正文）。
+### Manual Installation from GitHub Releases
+1. Download `main.js`, `manifest.json`, and `styles.css` from the latest [GitHub Release](https://github.com/ajiangstudy/dida-calendar/releases).
+2. Create the folder `<Vault>/.obsidian/plugins/dida-calendar/` and copy those three files into it.
+3. Reload Obsidian and enable **Dida Calendar** under **Settings → Community plugins**.
 
-## 安装与配置
+> Requires Obsidian **1.11.4** or newer (for the `SecretStorage` API).
 
-### 方式一：Obsidian 社区插件市场（上架后）
-1. 在 Obsidian 中打开「设置 → 第三方插件 → 社区插件市场」。
-2. 搜索 **Dida Calendar** 并点击安装、启用。
+## Usage
 
-### 方式二：从 GitHub Releases 手动安装
-1. 前往 [Releases](https://github.com/ajiangstudy/dida-calendar/releases) 下载最新版本的 `main.js`、`manifest.json`、`styles.css`。
-2. 放入 Vault 目录：`<Vault>/.obsidian/plugins/dida-calendar/`。
-3. 在 Obsidian「设置 → 第三方插件」中启用 **Dida Calendar**。
+### 1. Connect Your Account
+1. Open **Settings → Dida Calendar** and choose your service region:
+   - **Dida365 (China)**: `dida365.com`
+   - **TickTick (Global)**: `ticktick.com`
+2. Click the shortcut button in settings to open your Dida365 / TickTick account settings (**Account & Security → API Token**) and generate a `dp_` token.
+3. Paste the token and click **Save & Connect**.
 
-### 首次连接
-1. 打开插件设置，选择服务区域（中国区滴答清单 / 国际版 TickTick）。
-2. 点击设置页入口前往滴答清单网页端「账户与安全 → API 口令」获取 `dp_` 开头的口令。
-3. 粘贴口令并点击「保存并连接」。
+### 2. Open the Calendar & Manage Tasks
+- Click the calendar ribbon icon or run the command **Open Dida Calendar** from the Command Palette.
+- Switch between **Day**, **Week**, **Month**, **Summary**, and any pinned **Custom Views**.
+- Click a task to inspect, edit, complete, or link it to a vault note; drag tasks across dates/time slots to reschedule; drag empty slots in Day/Week view to create a timed task.
+- Click any ISO week number (e.g., `W50` / `50周`) to open or create that week's report and archive completed tasks.
 
-> 最低支持 Obsidian `1.11.4`（需要 `SecretStorage` API）。
+### 3. Optional: Two-Way NOTE Sync
+1. In **Settings → Dida Calendar → NOTE Sync**, select a Dida365 / TickTick list of type **NOTE** and set a local sync folder.
+2. Run **Sync Dida NOTE with Obsidian** from the Command Palette or click the status bar item.
+3. Use **Upload Current Note as Dida NOTE** to publish the active Markdown note to your selected NOTE list.
 
-## 常用命令
+### Commands
+- Open Dida Calendar
+- Sync Dida tasks
+- Add Dida task
+- Sync Dida NOTE with Obsidian
+- Upload current note as Dida NOTE
 
-- 打开滴答日历
-- 同步滴答任务
-- 添加滴答任务
-- 同步滴答 NOTE 与 Obsidian
-- 上传当前笔记为滴答 NOTE
+## Network & Privacy Disclosure
 
-## 开发与测试
+After you configure an API token, this plugin communicates exclusively with the official Dida365 / TickTick Open API for your selected region via Obsidian's `requestUrl`:
 
-本项目使用零构建原生 JavaScript：
+- Dida365 (China): `https://api.dida365.com/open/v1`
+- TickTick (Global): `https://api.ticktick.com/open/v1`
+
+- No telemetry, analytics, ads, or third-party proxy servers are used.
+- Your API token is stored strictly in Obsidian's `SecretStorage` (never written to `data.json`).
+- Plugin settings (`data.json`) and local task cache (`cache.json`) are stored separately inside the plugin folder and never modify your regular vault notes.
+
+## Development & Testing
+
+Zero-build plain JavaScript—no bundler required:
 
 ```bash
 npm run check
 npm test
 ```
 
-手动测试清单见 [TESTING.md](./TESTING.md)，数据边界与同步设计见 [docs/DATA-AND-SYNC.md](./docs/DATA-AND-SYNC.md)，版本变更见 [CHANGELOG.md](./CHANGELOG.md)。
+See [TESTING.md](./TESTING.md) for the manual verification checklist, [docs/DATA-AND-SYNC.md](./docs/DATA-AND-SYNC.md) for sync boundaries, and [CHANGELOG.md](./CHANGELOG.md) for release history.
 
-## 许可证
+## License
 
-MIT，见 [LICENSE](./LICENSE)。
+MIT — see [LICENSE](./LICENSE).
