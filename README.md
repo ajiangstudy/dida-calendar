@@ -1,95 +1,70 @@
 # Dida Calendar
 
-**把滴答清单任务带进 Obsidian，但不接管你的知识库。**
+**把滴答清单（Dida365 / TickTick）任务带进 Obsidian 原生日历，但不接管你的知识库。**
 
-Dida Calendar 是一个尽量小而美的 Dida365 / TickTick 侧边栏插件。它以滴答清单作为任务主数据源，以 Obsidian 作为日历、笔记和复盘工作空间。
-
-> 当前为 `0.2.0-dev`。任务日历和基础任务操作已接入 API；NOTE 双向同步已加入首版实现，仍需用实际账号验证不同区域、NOTE 清单和正文格式。请先备份 Vault，并从少量测试笔记开始。
+Dida Calendar is a lightweight, native-feeling Dida365 / TickTick calendar and task companion for Obsidian. Dida365 / TickTick stays the source of truth for tasks; Obsidian serves as your calendar, note-taking, and weekly review workspace.
 
 ## 设计原则
 
-- **小而美**：日历、当天任务、添加任务和周报是主要界面，不堆叠番茄钟、统计面板等非必要功能。
-- **原生优先**：使用 Obsidian `ItemView` 和 Vault API，日历独立停靠在右侧边栏，不依赖 Calendar、Tasks、Dataview 或 Templater。
-- **数据边界清楚**：普通任务留在滴答清单；NOTE 同步成 Markdown；普通 Obsidian 笔记不会被自动上传。
-- **不破坏原文**：同步遇到无法安全转换的 Markdown 内容时会跳过并提示，不静默删除或覆盖。
+- **小而美**：聚焦日历、当天任务、任务摘要、周报与 NOTE 双向同步，不堆叠非必要功能。
+- **原生优先**：基于 Obsidian `ItemView`、Vault API 与 `SecretStorage`，不依赖 Calendar、Tasks、Dataview 或 Templater。
+- **数据边界清楚**：普通任务保存在滴答清单云端；NOTE 同步为普通 Markdown 文件；插件绝不扫描并自动上传整个 Vault 的普通笔记。
+- **不破坏原文**：绝不调用 `vault.delete()`，绝不覆盖已有文件；周报归档与任务描述双向镜像严格限定在 `<!-- dida:... -->` 插件标记区块内。
 
-## 功能
+## 核心功能
 
-### 独立日历
+### 独立日历与任务视图
+- **日 / 周 / 月 / 摘要** 四大内置视图，并支持将常用筛选保存为**自定义视图**固定到顶部切换栏。
+- **月视图**：内置 1900–2100 农历、节气与公历/农历节日标签，显示 ISO 周数列（点击打开或创建周报），跨天任务按泳道横条排布；单日溢出显示 `+N` 按钮，点击即可弹出当天完整任务列表。
+- **周 / 日视图**：带全天条区、当前时刻红线与自动定位滚动；默认聚焦工作时段并在出现早晚时段外任务时自动扩展小时范围；支持拖动空白时段创建任务、拖动任务调整日期与时段。
+- **摘要视图**：按日期范围、清单、标签、状态（按范围自动拉取已完成任务）与优先级多维筛选，支持分组折叠、进度条及一键导出 Markdown 摘要。
+- **清单筛选**：支持按滴答清单颜色药丸筛选，默认折叠保持界面清爽。
 
-- 日、周、月、迷你四种视图。
-- 月视图为完整月历：ISO 周数列（点击打开/创建周报）、农历日/节气/节日标签、今日高亮；任务以带勾选框和时间的彩色事件条显示，起止日期不同的跨天任务以横条跨列显示，单日任务超过 3 条时折叠为「+N」。
-- 日历作为独立右侧工作区面板，可从 Ribbon 或命令面板打开。
-- 日、周、月、迷你四个视图均显示 ISO 周数，点击周数可打开或创建对应周报。
-- 选择日期后，下方只显示当天任务。
-- 日视图可在时间轴空白处拖动创建任务；周视图可跨日期拖动选择时间范围。
-- 已有任务可拖到其他日期或时间段调整安排。
-
-### 任务管理
-
-- 直接使用 `dp_` API 口令连接，不需要填写 Client ID、Client Secret 或自定义密钥名称。
-- 读取滴答清单和任务；在 Obsidian 中添加、完成和修改任务。
-- 任务详情支持标题、优先级、开始/结束日期、开始/结束时间、全天状态及重复规则。
-- 重复任务显示循环标记和可读规则；无法识别的规则仍保留原始 RRULE。
-- 任务颜色跟随所属清单颜色；已完成任务统一显示为灰色。
-- 任务描述在任务行显示首行摘要，任务详情中可查看、编辑并保存回滴答。
-- 任务可关联 Vault 中的一篇 Markdown 笔记；点击关联入口即可打开笔记。关联只保存文件路径，不复制或改写笔记正文。
-- 描述与关联笔记通过 `<!-- dida:task-desc:start/end -->` 插件管理区块同步：保存任务时自动镜像到笔记区块；打开任务时笔记区块较新会自动载入；「⇄ 与笔记同步」按基线自动判断方向。区块外的笔记内容不会被改动。
+### 任务管理与笔记关联
+- 直接使用滴答清单 / TickTick 的 `dp_` API 口令连接，保存在 Obsidian `SecretStorage` 中。
+- 支持添加、完成、修改任务（标题、描述、标签、优先级、全天/时间段、重复规则），任务颜色跟随所属清单，完成重复任务后自动刷新至下一次循环。
+- 任务可关联 Vault 中的任意 Markdown 笔记（`FuzzySuggestModal` 模糊搜索）；支持任务描述与关联笔记管理区块互同步；监听 Vault 重命名自动维护关联路径。
 
 ### 工作周报
+- 支持自定义周报目录、命名模板（默认 `{weekYear}W{weekNo}-{suffix}`，采用 ISO 8601 周数）和默认后缀。
+- 按所选周拉取已完成任务并按清单分组归档，仅更新 `<!-- dida:weekly-completed:start -->` 与 `<!-- dida:weekly-completed:end -->` 之间的区块，不触碰手写内容。
 
-- 周报目录、命名模板和默认后缀均可自定义。
-- 默认命名：`{weekYear}W{weekNo}-{suffix}`，例如 `2026W14-本周复盘.md`。
-- 使用 ISO 8601 周数，跨年周按 ISO 周所属年份命名。
-- 可按所选周查询完成任务，并按滴答清单分组归档。
-- 归档只替换 `<!-- dida:weekly-completed:start -->` 与 `<!-- dida:weekly-completed:end -->` 之间的插件管理区块；区块外的手写内容不会被改动。
-- 重复归档会更新同一区块，不会反复追加重复任务。
+### 滴答 NOTE 双向同步
+- 仅同步用户在设置中选定的单个「笔记（NOTE）」清单，导入到自定义 Vault 目录（默认 `滴答同步/笔记/`）。
+- 基于 NOTE ID、文件路径与共同内容哈希跟踪变更，支持后台定时同步与状态栏快捷触发。
+- 双方同时修改时保留双方内容并标记冲突，整理完成后下次同步直接推送并解除冲突；包含暂不支持的 Obsidian 专有语法（双链、嵌入、本地图片、YAML 属性、Callout、表格、代码块等）时跳过上传并保留本地原文。
 
-### 滴答 NOTE 与 Obsidian Markdown 双向同步
+## 网络使用与隐私说明（Network & Privacy Disclosure）
 
-- 在设置中选择一个类型为“笔记（NOTE）”的滴答清单。
-- 远端 NOTE 拉取到自定义目录，默认 `滴答同步/笔记/`，每条 NOTE 对应一篇 Markdown 文件。
-- 通过插件本地映射记录滴答 NOTE ID、文件路径和上次共同内容哈希；不会依靠文件名猜测关联。
-- “上传当前笔记”可将当前打开的 Markdown 笔记创建为滴答 NOTE；已经关联的文件再次执行时进入同步。
-- 本地和远端同时修改时标记冲突，保留双方内容，不自动择一覆盖。
-- 快捷同步：状态栏「滴答笔记」随时点击同步并显示上次同步时间；可开启启动时自动同步与定时间隔；「同步滴答 NOTE 与 Obsidian」命令可在「设置 → 快捷键」绑定热键。
-- 图床外链图片（`http(s)://`）可正常同步；仅本地路径图片会阻止上传并说明原因。
-- 远端 NOTE 消失时只标记缺失，不删除本地文件；本地文件丢失时也不会删除远端 NOTE。
-- Obsidian 双链、嵌入、图片、HTML、Callout、代码块、表格、Templater 和 YAML 属性等无法确认可无损转换的内容，会阻止本地正文推送并说明原因。用户可先在副本中整理成受支持的普通 Markdown，再主动同步。
+为实现任务、周报与 NOTE 同步，本插件仅在用户主动配置 API 口令后，通过 Obsidian 的 `requestUrl` 与用户所选区域的官方滴答清单 / TickTick Open API 通信：
 
-> NOTE 类型任务通过滴答任务 API 的 `kind: NOTE` 与 `/task/filter` 进行读写。这一能力在 DidaSync 等实现中已有实践，但并非所有 NOTE 行为都由滴答公开 REST 文档完整保证。遇到 401/403、接口字段差异或空响应异常时，插件会报错并保留本地内容；请先用单独测试 NOTE 清单验证。
+- 中国区（滴答清单）：`https://api.dida365.com/open/v1`
+- 国际版（TickTick）：`https://api.ticktick.com/open/v1`
 
-## 数据存储与管理
+说明：
+- 插件不包含任何遥测、统计、广告或第三方中转服务器；
+- API 口令仅保存在 Obsidian 本地的 `SecretStorage`（固定内部键名），不写入 `data.json`；
+- 本地缓存拆分为轻量的设置文件 `data.json` 与独立任务缓存 `cache.json`（均位于插件目录内，不会写入你的笔记正文）。
 
-| 数据 | 保存位置 | 说明 |
-| --- | --- | --- |
-| 普通任务 | 滴答清单云端 | 滴答是任务主数据源；插件界面可添加、完成和修改支持的字段 |
-| 任务和清单缓存 | `.obsidian/plugins/dida-calendar/data.json` | 用于离线显示和减少重复请求；再次同步时以滴答端为准 |
-| 笔记关联索引 | 插件 `data.json` | 保存任务 ID ↔ Markdown 路径，不会把普通笔记转成任务 |
-| NOTE 同步索引 | 插件 `data.json` | 保存 NOTE ID、文件路径、上次同步哈希和同步状态 |
-| NOTE Markdown | 设置中的 NOTE 文件夹 | 是普通 Markdown 文件，用户可以用 Obsidian 文件管理器直接打开、编辑、移动和备份 |
-| 周报 | 用户自定义文件夹 | 是普通 Markdown 文件，用户可自由编辑和发布 |
-| API 口令 | Obsidian SecretStorage | 使用固定内部密钥名保存，不写入普通插件配置 JSON |
+## 安装与配置
 
-**用户能否直接管理？** 可以。普通任务可在滴答清单原 App 或插件日历中管理；NOTE 和周报是普通 Markdown 文件，可直接在 Obsidian 中编辑。`data.json` 属于插件内部索引和缓存，不建议手工编辑。
+### 方式一：Obsidian 社区插件市场（上架后）
+1. 在 Obsidian 中打开「设置 → 第三方插件 → 社区插件市场」。
+2. 搜索 **Dida Calendar** 并点击安装、启用。
 
-## 安装
+### 方式二：从 GitHub Releases 手动安装
+1. 前往 [Releases](https://github.com/ajiangstudy/dida-calendar/releases) 下载最新版本的 `main.js`、`manifest.json`、`styles.css`。
+2. 放入 Vault 目录：`<Vault>/.obsidian/plugins/dida-calendar/`。
+3. 在 Obsidian「设置 → 第三方插件」中启用 **Dida Calendar**。
 
-1. 下载本仓库的 `main.js`、`manifest.json`、`styles.css`，或从 Releases 下载插件压缩包。
-2. 在 Vault 中创建目录：
+### 首次连接
+1. 打开插件设置，选择服务区域（中国区滴答清单 / 国际版 TickTick）。
+2. 点击设置页入口前往滴答清单网页端「账户与安全 → API 口令」获取 `dp_` 开头的口令。
+3. 粘贴口令并点击「保存并连接」。
 
-   ```text
-   <Vault>/.obsidian/plugins/dida-calendar/
-   ```
+> 最低支持 Obsidian `1.11.4`（需要 `SecretStorage` API）。
 
-3. 将上述三个文件放入该目录。
-4. 在 Obsidian「设置 → 第三方插件」中启用 **Dida Calendar**。
-5. 打开插件设置，直接粘贴 `dp_` 开头的 API 口令，点击「保存并连接」或「测试连接」。
-6. 第一次使用 NOTE 同步时，在滴答清单中准备一个 NOTE 类型清单，然后在插件设置里选择它。
-
-需要支持 Obsidian SecretStorage 的版本（当前 manifest 最低版本为 1.11.4）。没有 API 口令时，插件内提供直达滴答清单网页设置的入口。
-
-## 命令
+## 常用命令
 
 - 打开滴答日历
 - 同步滴答任务
@@ -97,30 +72,16 @@ Dida Calendar 是一个尽量小而美的 Dida365 / TickTick 侧边栏插件。�
 - 同步滴答 NOTE 与 Obsidian
 - 上传当前笔记为滴答 NOTE
 
-## 同步安全说明
-
-1. 插件不会扫描整个 Vault 并自动上传普通笔记。
-2. 新拉取的 NOTE 只会在独立目录创建新文件；不会覆盖同名已有文件，会自动生成不冲突的文件名。
-3. 已关联 NOTE 的远端更新，只有在本地内容仍等于上次同步基准时才会写回本地；写入前还会再次检查文件是否被同时编辑。
-4. 本地 Markdown 包含暂不支持的 Obsidian 语法时，本地正文不会上传，原文保留并显示阻止原因。
-5. 本地与远端同时修改时标记冲突，不覆盖任一方。
-6. 删除远端或本地文件不会触发对侧自动删除。
-7. 任务清单数据只有在所有可见任务清单均成功返回后才替换缓存；部分接口失败时保留上次缓存。
-
 ## 开发与测试
 
-当前代码使用原生 JavaScript，无构建步骤：
+本项目使用零构建原生 JavaScript：
 
 ```bash
-npm test
 npm run check
+npm test
 ```
 
-完整手动测试清单见 [TESTING.md](./TESTING.md)。
-
-## 版本记录
-
-见 [CHANGELOG.md](./CHANGELOG.md)。
+手动测试清单见 [TESTING.md](./TESTING.md)，数据边界与同步设计见 [docs/DATA-AND-SYNC.md](./docs/DATA-AND-SYNC.md)，版本变更见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ## 许可证
 

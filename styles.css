@@ -1,5 +1,5 @@
 /* Dida Calendar — flomo-inspired, theme-aware minimal UI */
-.dida-calendar-view {
+.dida-calendar-view, .dida-modal {
   --dida-accent: #e88a3b;
   --dida-accent-strong: #d0762a;
   --dida-accent-soft: color-mix(in srgb, var(--dida-accent) 11%, transparent);
@@ -10,6 +10,8 @@
   --dida-shadow-sm: 0 1px 2px rgba(0, 0, 0, .05);
   --dida-shadow-md: 0 2px 6px rgba(0, 0, 0, .05), 0 10px 28px rgba(0, 0, 0, .05);
   --dida-ease: cubic-bezier(.25, .6, .3, 1);
+}
+.dida-calendar-view {
   color: var(--text-normal);
   height: 100%;
   overflow: auto;
@@ -176,7 +178,7 @@
 .dida-month-full-check.is-checked, .is-complete .dida-month-full-check,
 .dida-chip-check.is-checked, .is-complete .dida-chip-check { background: var(--color-green, #63987b); border-color: var(--color-green, #63987b); color: #fff; }
 .is-complete .dida-month-full-check, .is-complete .dida-chip-check { opacity: .6; }
-.dida-month-full-more { border: 0; background: transparent; color: var(--text-muted); font-size: 8px; font-weight: 650; text-align: left; padding: 0 4px; border-radius: 4px; }
+.dida-month-full-more { border: 0; background: transparent; color: var(--text-muted); font-size: 8px; font-weight: 650; text-align: left; padding: 1px 4px; border-radius: 4px; cursor: pointer; transition: color .15s var(--dida-ease), background .15s var(--dida-ease); }
 .dida-month-full-more:hover { color: var(--dida-accent-strong); background: var(--dida-accent-soft); }
 .dida-month-full-chip[draggable="true"], .dida-month-full-span[draggable="true"] { cursor: grab; }
 .dida-month-full-chip.is-dragging, .dida-month-full-span.is-dragging { opacity: .35; }
@@ -298,6 +300,11 @@
 .dida-note-picker-status.is-linked { color: var(--dida-accent-strong); font-weight: 600; }
 .dida-path-preview { padding: 9px 10px; border-radius: 9px; background: var(--dida-surface-2); color: var(--text-muted); font-size: 10px; overflow-wrap: anywhere; }
 .dida-weekly-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.dida-day-tasks-modal .dida-day-tasks-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.dida-day-tasks-modal .dida-day-tasks-header h3 { margin: 0 0 3px; }
+.dida-day-tasks-modal .dida-day-tasks-summary { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.dida-day-tasks-modal .dida-day-tasks-list { max-height: 60vh; overflow-y: auto; padding: 0 4px; }
+.dida-day-tasks-modal button { cursor: pointer; font-family: inherit; }
 
 /* ─ Motion & responsive ────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {

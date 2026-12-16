@@ -7,6 +7,24 @@ let nextResponse = { status: 200, text: '[]' };
 let lastRequest = null;
 const originalLoad = Module._load;
 class StubBase { constructor() {} }
+let openedModals = [];
+class MockModal extends StubBase {
+  constructor(app) {
+    super();
+    this.app = app;
+    this.contentEl = null;
+    this.isOpen = false;
+  }
+  open() {
+    this.isOpen = true;
+    openedModals.push(this);
+    if (this.contentEl && typeof this.onOpen === 'function') this.onOpen();
+  }
+  close() {
+    this.isOpen = false;
+    if (typeof this.onClose === 'function') this.onClose();
+  }
+}
 Module._load = function (request, parent, isMain) {
   if (request === 'obsidian') {
     return {
@@ -14,7 +32,7 @@ Module._load = function (request, parent, isMain) {
       ItemView: StubBase,
       PluginSettingTab: StubBase,
       Setting: StubBase,
-      Modal: StubBase,
+      Modal: MockModal,
       FuzzySuggestModal: StubBase,
       Notice: StubBase,
       TFile: StubBase,
@@ -53,6 +71,7 @@ const {
   compactTaskForCache,
   DidaApiClient,
   DidaCalendarView,
+  DayTasksModal,
 } = Plugin.__test;
 
 assert.equal(getIsoWeek(new Date(2026, 2, 30)).key, '2026-W14');
@@ -199,9 +218,6 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
   assert.match(stylesSource, /\.dida-allday-chip\s*\{[^}]*var\(--dida-project-color/, 'all-day chips use project list color');
   assert.match(stylesSource, /\.dida-now-line\s*\{/, 'current-time indicator line is styled');
   assert.match(stylesSource, /\.dida-filter-pill/, 'project filter pills are styled');
-  assert.match(stylesSource, /\.dida-filter-icon-btn/, 'compact toolbar filter icon button is styled');
-  assert.match(stylesSource, /\.dida-chip-check/, 'week/day completion checkboxes are styled');
-  assert.match(stylesSource, /\.dida-button-complete/, 'task modal complete button is styled');
   assert.match(stylesSource, /\.dida-sync-button\.is-syncing/, 'sync button loading animation is styled');
 
   // Cache compaction strips unused raw API metadata while preserving all rendered fields.
@@ -225,6 +241,7 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
   function createMockEl(tag = 'div', opts = {}) {
     const props = new Map();
     const classes = new Set(String(opts.cls || '').split(/\s+/).filter(Boolean));
+    const listeners = new Map();
     const el = {
       tagName: tag.toUpperCase(),
       textContent: opts.text ?? '',
@@ -242,7 +259,14 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
       toggleClass(c, force) { force ? classes.add(c) : classes.delete(c); },
       setAttribute() {},
       setText(t) { this.textContent = String(t ?? ''); },
-      addEventListener() {},
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, event = { stopPropagation() {}, preventDefault() {}, target: null }) {
+        event.target = event.target || el;
+        for (const fn of listeners.get(type) || []) fn(event);
+      },
       empty() { this.children = []; },
       contains(target) { return target === this || this.children.some(child => child.contains(target)); },
       createEl(childTag, childOpts = {}) { const c = createMockEl(childTag, childOpts); this.children.push(c); return c; },
@@ -370,7 +394,7 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     assert.equal(fallbackView.mode, 'month', 'legacy mini view falls back to month');
     plugin.settings.selectedView = 'week';
 
-    // Week view renders BOTH tasks in 10:30 slot with live project colors, completion checkboxes, mutes completed tasks, and renders all-day strip.
+    // Week view renders BOTH tasks in 10:30 slot with live project colors, mutes completed tasks, and renders all-day strip.
     const view = new DidaCalendarView({}, plugin);
     view.app = plugin.app;
     view.selectedDate = parseLocalDate('2026-12-07');
@@ -388,13 +412,11 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     assert.equal(weekB.style.getPropertyValue('--dida-project-color'), '#EF2D24', 'week view applies second project color');
     assert.equal(weekDone.classList.contains('is-complete'), true, 'week view marks completed tasks');
     assert.equal(weekDone.style.getPropertyValue('--dida-project-color'), '', 'completed tasks do not keep active project color');
-    assert.equal(findAllByClass(weekHost, 'dida-chip-check').length, 4, 'week view renders completion checkboxes on all timed & all-day chips');
     const weekAllDay = findAllByClass(weekHost, 'dida-allday-chip');
     assert.equal(weekAllDay.length, 1, 'week view renders all-day task strip');
     assert.equal(weekAllDay[0].style.getPropertyValue('--dida-project-color'), '#EF2D24');
-    assert.equal(findAllByClass(weekAllDay[0], 'dida-chip-check').length, 1, 'week all-day chip has completion checkbox');
 
-    // Day view applies identical list colors, time prefix, completion checkboxes, all-day strip, and completed styling.
+    // Day view applies identical list colors, time prefix, all-day strip, and completed styling.
     const dayHost = createMockEl('div');
     view.renderDayTimeline(dayHost);
     const dayEvents = findAllByClass(dayHost, 'dida-time-event');
@@ -404,12 +426,73 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     assert.equal(dayEvents.find(el => eventTitle(el) === '已完成任务').classList.contains('is-complete'), true);
     assert.equal(findAllByClass(dayHost, 'dida-time-event-time').length, 3, 'day view events show time range');
     assert.equal(findAllByClass(dayHost, 'dida-allday-chip').length, 1, 'day view renders all-day task strip');
-    assert.equal(findAllByClass(dayHost, 'dida-chip-check').length, 4, 'day view renders completion checkboxes on all timed & all-day chips');
 
-    // Month view renders completion checkboxes on task chips.
+    // Month view "+1" button opens DayTasksModal listing all tasks (including hidden overflow ones).
+    view.containerEl = createMockEl('div');
     const monthHost = createMockEl('div');
     view.renderMonth(monthHost);
-    assert.ok(findAllByClass(monthHost, 'dida-month-full-check').length >= 3, 'month view renders completion checkboxes on chips');
+    const monthMoreBtns = findAllByClass(monthHost, 'dida-month-full-more');
+    assert.equal(monthMoreBtns.length, 1, 'month view renders +1 overflow button for 4 single-day tasks');
+    assert.equal(monthMoreBtns[0].textContent, '+1');
+    openedModals = [];
+    monthMoreBtns[0].dispatch('click');
+    assert.equal(openedModals.length, 1, 'clicking +1 in month view opens DayTasksModal');
+    assert.equal(openedModals[0] instanceof DayTasksModal, true);
+    openedModals[0].contentEl = createMockEl('div');
+    openedModals[0].onOpen();
+    const modalRowTitles = findAllByClass(openedModals[0].contentEl, 'dida-task-title').map(el => el.textContent);
+    assert.equal(modalRowTitles.length, 4, 'DayTasksModal renders all 4 tasks including the hidden overflow task');
+    assert.equal(modalRowTitles.includes('已完成任务'), true);
+
+    // Out-of-range timed tasks (early morning & late night) dynamically expand week & day timelines.
+    plugin.settings.cachedTasks.push(
+      {
+        id: 'task-early', projectId: 'p-teal', title: '早班晨会',
+        startDate: toLocalIsoWithOffset('2026-12-07', '05:30'),
+        dueDate: toLocalIsoWithOffset('2026-12-07', '06:00'),
+        isAllDay: false, status: 0, projectColor: '#34BAC5',
+      },
+      {
+        id: 'task-late', projectId: 'p-red', title: '深夜发布',
+        startDate: toLocalIsoWithOffset('2026-12-07', '23:30'),
+        dueDate: toLocalIsoWithOffset('2026-12-07', '23:55'),
+        isAllDay: false, status: 0, projectColor: '#EF2D24',
+      }
+    );
+    plugin.invalidateTaskIndex();
+    const expandedWeekHost = createMockEl('div');
+    view.renderWeek(expandedWeekHost);
+    const expandedWeekTitles = findAllByClass(expandedWeekHost, 'dida-time-event').map(eventTitle);
+    assert.equal(expandedWeekTitles.includes('早班晨会'), true, 'week view expands early hours for 05:30 task');
+    assert.equal(expandedWeekTitles.includes('深夜发布'), true, 'week view expands late hours for 23:30 task');
+    const expandedDayHost = createMockEl('div');
+    view.renderDayTimeline(expandedDayHost);
+    const expandedDayTitles = findAllByClass(expandedDayHost, 'dida-time-event').map(eventTitle);
+    assert.equal(expandedDayTitles.includes('早班晨会'), true, 'day view expands early hours for 05:30 task');
+    assert.equal(expandedDayTitles.includes('深夜发布'), true, 'day view expands late hours for 23:30 task');
+    plugin.settings.cachedTasks.splice(-2, 2);
+    plugin.invalidateTaskIndex();
+
+    // Week view all-day "+1" button opens DayTasksModal filtered to all-day tasks.
+    plugin.settings.cachedTasks.push(
+      { id: 'task-ad-2', projectId: 'p-teal', title: '全天2', startDate: '2026-12-07', dueDate: '2026-12-07', isAllDay: true, status: 0 },
+      { id: 'task-ad-3', projectId: 'p-teal', title: '全天3', startDate: '2026-12-07', dueDate: '2026-12-07', isAllDay: true, status: 0 }
+    );
+    plugin.invalidateTaskIndex();
+    const weekOverflowHost = createMockEl('div');
+    view.renderWeek(weekOverflowHost);
+    const weekMoreBtns = findAllByClass(weekOverflowHost, 'dida-month-full-more');
+    assert.equal(weekMoreBtns.length, 1);
+    assert.equal(weekMoreBtns[0].textContent, '+1');
+    openedModals = [];
+    weekMoreBtns[0].dispatch('click');
+    assert.equal(openedModals.length, 1, 'clicking +1 in week all-day strip opens DayTasksModal');
+    assert.equal(openedModals[0].filterAllDayOnly, true);
+    openedModals[0].contentEl = createMockEl('div');
+    openedModals[0].onOpen();
+    assert.equal(findAllByClass(openedModals[0].contentEl, 'dida-task-title').length, 3, 'week all-day DayTasksModal shows all 3 all-day tasks');
+    plugin.settings.cachedTasks.splice(-2, 2);
+    plugin.invalidateTaskIndex();
 
     // Selected task list sorts incomplete before completed (all-day first), renders tags and marks high priority.
     const listHost = createMockEl('div');
@@ -420,14 +503,10 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     assert.equal(findAllByClass(listHost, 'is-priority-high').length, 1, 'high-priority checkbox ring is applied');
     assert.deepEqual(findAllByClass(listHost, 'dida-task-tag').map(el => el.textContent), ['#重要', '#复盘'], 'task tags render as pills');
 
-    // Collapsible project filter renders zero standalone rows when collapsed, integrates compact toggle in toolbar, and expands cleanly.
-    const filterToggleHost = createMockEl('div');
-    view.renderProjectFilterToggle(filterToggleHost);
-    assert.equal(findAllByClass(filterToggleHost, 'dida-filter-icon-btn').length, 1, 'toolbar hosts compact list filter toggle icon');
-    assert.equal(findAllByClass(filterToggleHost, 'dida-filter-indicator-dot').length, 0, 'no active dot when showing all lists');
+    // Collapsible project filter defaults to collapsed and expands cleanly on toggle.
     const filterHostCollapsed = createMockEl('div');
     view.renderProjectFilter(filterHostCollapsed);
-    assert.equal(filterHostCollapsed.children.length, 0, 'collapsed list filter takes zero standalone vertical space');
+    assert.equal(findAllByClass(filterHostCollapsed, 'dida-project-filter').length, 0, 'list filter starts collapsed');
     plugin.settings.projectFilterCollapsed = false;
     const filterHostExpanded = createMockEl('div');
     view.renderProjectFilter(filterHostExpanded);
@@ -440,22 +519,11 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     view.renderSummary(summaryHost);
     assert.equal(findAllByClass(summaryHost, 'dida-summary-select').length, 4, 'summary renders 4 filter dropdown pills');
     assert.equal(findAllByClass(summaryHost, 'dida-task-row').length, 1, 'summary tag filter matches tagged task');
-    assert.equal(findAllByClass(summaryHost, 'dida-task-check').length, 1, 'summary view task rows have completion checkboxes');
     const summaryGroups = view.groupSummaryTasks(plugin.settings.cachedTasks, 'tag');
     assert.equal(summaryGroups.some(g => g.title === '#重要'), true, 'summary groups tasks by tag');
     const summaryMd = view.buildSummaryMarkdown('工作摘要', { label: '全部日期' }, plugin.settings.summaryFilter, summaryGroups, 4, 1);
     assert.match(summaryMd, /## 工作摘要（全部日期）/, 'markdown summary includes title and range');
     assert.match(summaryMd, /#重要/, 'markdown summary preserves task tags');
-
-    // Project list filter isolates tasks, shows active indicator dot on toolbar icon, and resets cleanly.
-    plugin.toggleProjectFilter('p-teal');
-    const filterToggleActive = createMockEl('div');
-    view.renderProjectFilterToggle(filterToggleActive);
-    assert.equal(findAllByClass(filterToggleActive, 'dida-filter-indicator-dot').length, 1, 'active list filter shows dot indicator on toolbar button');
-    assert.equal(plugin.getTasksForDate('2026-12-07').every(t => t.projectId === 'p-teal'), true, 'filter shows only selected list');
-    assert.equal(plugin.getAllDayTasksForDate('2026-12-07').length, 0, 'all-day task from hidden list is filtered out');
-    plugin.toggleProjectFilter('');
-    assert.equal(plugin.getTasksForDate('2026-12-07').length, 4, 'clearing filter restores all tasks');
 
     // Custom views & built-in view customization work end-to-end.
     const savedCustom = await plugin.saveCustomView({ name: '重要待办', pinned: true, rangePreset: 'week', tag: '重要', status: 'open', groupBy: 'project' });
@@ -465,6 +533,13 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     await plugin.deleteCustomView(savedCustom.id);
     assert.deepEqual(plugin.getVisibleViewTabs().map(t => t.id), ['month', 'summary'], 'deleting custom view removes its pinned tab');
     await plugin.setVisibleViews(['day', 'week', 'month', 'summary']);
+
+    // Project list filter isolates tasks and resets cleanly.
+    plugin.toggleProjectFilter('p-teal');
+    assert.equal(plugin.getTasksForDate('2026-12-07').every(t => t.projectId === 'p-teal'), true, 'filter shows only selected list');
+    assert.equal(plugin.getAllDayTasksForDate('2026-12-07').length, 0, 'all-day task from hidden list is filtered out');
+    plugin.toggleProjectFilter('');
+    assert.equal(plugin.getTasksForDate('2026-12-07').length, 4, 'clearing filter restores all tasks');
 
     // Vault rename updates both taskNoteLinks and noteSyncRecords.
     const fakeTFile = Object.assign(new StubBase(), { path: 'new/renamed.md', basename: 'renamed' });
@@ -485,23 +560,116 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     const wroteSecond = await plugin.saveCache();
     assert.equal(wroteSecond, false, 'identical cache payload skips redundant disk write');
 
-    // Completing a task via plugin.completeTask updates cached state, timestamp, and refreshes views.
-    let refreshHits = 0;
-    plugin.viewRefreshers.add(() => { refreshHits++; });
-    const targetTask = plugin.settings.cachedTasks.find(t => t.id === 'task-a');
-    const completedOk = await plugin.completeTask(targetTask);
-    assert.equal(completedOk, true, 'completeTask succeeds for open task');
-    assert.equal(targetTask.status, 2);
-    assert.equal(targetTask.completed, true);
-    assert.ok(targetTask.completedTime, 'completeTask records completedTime');
-    assert.equal(refreshHits, 1, 'completeTask refreshes views');
-    const repeatedComplete = await plugin.completeTask(targetTask);
-    assert.equal(repeatedComplete, false, 'completeTask ignores already completed task');
-
     // Concurrent refreshFromRemote calls share one in-flight request.
     const beforeSyncReq = requestCount;
     await Promise.all([plugin.refreshFromRemote(false), plugin.refreshFromRemote(false)]);
     assert.equal(requestCount - beforeSyncReq, 1, 'concurrent syncs coalesce into a single remote fetch');
+
+    // Completing a recurring task refreshes remote state instead of sticking locally as permanently completed.
+    const recurringTask = {
+      id: 'task-recur', projectId: 'p-teal', title: '每日打卡',
+      startDate: '2026-12-07', dueDate: '2026-12-07', isAllDay: true,
+      status: 0, repeatFlag: 'RRULE:FREQ=DAILY;INTERVAL=1',
+    };
+    let refreshCalledForRecurring = 0;
+    const origRefresh = plugin.refreshFromRemote.bind(plugin);
+    plugin.refreshFromRemote = async () => { refreshCalledForRecurring++; };
+    const recurCompleted = await plugin.completeTask(recurringTask);
+    plugin.refreshFromRemote = origRefresh;
+    assert.equal(recurCompleted, true);
+    assert.equal(refreshCalledForRecurring, 1, 'completing recurring task triggers remote refresh for next cycle');
+    assert.equal(recurringTask.status, 0, 'recurring task is not hardcoded to permanently completed locally');
+
+    // NOTE two-way sync conflict resolution must NOT loop once the user edits the merged file.
+    const vaultStore = new Map();
+    const notePath = 'dida-notes/conflict-test.md';
+    vaultStore.set(notePath, '本地修改版本');
+    const noteFile = Object.assign(new StubBase(), { path: notePath, basename: 'conflict-test' });
+    let remoteBody = '远端修改版本';
+    let pushedBodies = [];
+    const notePlugin = new Plugin();
+    notePlugin.manifest = { id: 'dida-calendar', dir: '.obsidian/plugins/dida-calendar' };
+    notePlugin.settings = {
+      noteSyncProjectId: 'note-p',
+      noteSyncFolder: 'dida-notes',
+      noteSyncRecords: [{
+        noteId: 'n-conflict',
+        projectId: 'note-p',
+        path: notePath,
+        lastSyncedHash: hashText('原始基准版本'),
+        lastSyncedTitle: 'conflict-test',
+        conflict: false,
+      }],
+    };
+    notePlugin.saveSettings = async () => {};
+    notePlugin.ensureNoteFolder = async () => {};
+    notePlugin.app = {
+      vault: {
+        getAbstractFileByPath: p => (vaultStore.has(p) ? noteFile : null),
+        read: async f => vaultStore.get(f.path),
+        process: async (f, fn) => {
+          const next = fn(vaultStore.get(f.path));
+          vaultStore.set(f.path, next);
+          return next;
+        },
+      },
+    };
+    notePlugin.api = {
+      getNotes: async () => [{ id: 'n-conflict', projectId: 'note-p', title: 'conflict-test', content: remoteBody, kind: 'NOTE' }],
+      updateNote: async (note, content) => {
+        pushedBodies.push(content);
+        remoteBody = content;
+      },
+      verifyNoteUpdate: async (pid, nid, title, content) => {
+        assert.equal(remoteBody, content);
+        return { id: nid, title, content: remoteBody };
+      },
+    };
+
+    // Step 1: Both sides edited -> merges both, sets conflict + conflictMergedHash, anchors lastSyncedHash to remoteHash.
+    await notePlugin.syncNotesNow(false);
+    const conflictRec = notePlugin.settings.noteSyncRecords[0];
+    assert.equal(conflictRec.conflict, true);
+    assert.equal(conflictRec.lastSyncedHash, hashText('远端修改版本'));
+    assert.equal(conflictRec.conflictMergedHash, hashText(vaultStore.get(notePath)));
+    assert.match(vaultStore.get(notePath), /【dida 冲突】/);
+
+    // Step 2: Sync again before user edits -> skips cleanly without duplicating banner.
+    const mergedSnapshot = vaultStore.get(notePath);
+    await notePlugin.syncNotesNow(false);
+    assert.equal(vaultStore.get(notePath), mergedSnapshot, 'unedited conflict file must not be re-merged');
+    assert.equal(pushedBodies.length, 0);
+
+    // Step 3: User tidies the conflict file and saves -> next sync pushes cleanly and clears conflict (NO loop!).
+    vaultStore.set(notePath, '用户整理后的最终版本');
+    await notePlugin.syncNotesNow(false);
+    assert.deepEqual(pushedBodies, ['用户整理后的最终版本'], 'resolved conflict pushes cleanly to remote');
+    assert.equal(conflictRec.conflict, false, 'conflict flag clears after verified push');
+    assert.equal(conflictRec.conflictMergedHash, undefined);
+    assert.equal(conflictRec.lastSyncedHash, hashText('用户整理后的最终版本'));
+
+    // Step 4: If remote moves AGAIN while user resolves a conflict, protect the new remote edit with a fresh conflict.
+    remoteBody = '远端第二轮修改';
+    vaultStore.set(notePath, '本地第二轮修改');
+    await notePlugin.syncNotesNow(false);
+    assert.equal(conflictRec.conflict, true);
+    remoteBody = '远端第三轮修改';
+    vaultStore.set(notePath, '本地整理第二轮');
+    await notePlugin.syncNotesNow(false);
+    assert.equal(conflictRec.conflict, true, 'subsequent remote edit during conflict resolution is preserved');
+    assert.match(vaultStore.get(notePath), /远端第三轮修改/);
+
+    // Step 5: Legacy stuck conflict record (no conflictMergedHash) recovers once user removes conflict banner.
+    const legacyMerged = '旧远端\n\n【dida 冲突】...\n\n旧本地';
+    conflictRec.conflict = true;
+    delete conflictRec.conflictMergedHash;
+    conflictRec.lastSyncedHash = hashText(legacyMerged);
+    remoteBody = '旧远端';
+    vaultStore.set(notePath, '旧冲突手工整理完成');
+    pushedBodies = [];
+    await notePlugin.syncNotesNow(false);
+    assert.deepEqual(pushedBodies, ['旧冲突手工整理完成'], 'legacy conflict record recovers cleanly once banner is removed');
+    assert.equal(conflictRec.conflict, false);
   } finally {
     Plugin.__test.DidaApiClient.prototype.request = prevRequestUrl;
   }

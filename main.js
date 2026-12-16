@@ -1082,7 +1082,7 @@ class DidaCalendarView extends ItemView {
     const monthStart = new Date(this.displayDate.getFullYear(), this.displayDate.getMonth(), 1);
     const gridStart = startOfIsoWeek(monthStart);
     const monthEnd = new Date(this.displayDate.getFullYear(), this.displayDate.getMonth() + 1, 0);
-    const rows = Math.ceil(((monthEnd - gridStart) / 86400000 + 1) / 7);
+    const rows = Math.ceil((Math.round((monthEnd - gridStart) / 86400000) + 1) / 7);
     const todayKey = localDateString(dateOnly(new Date()));
     for (let week = 0; week < rows; week++) {
       const weekStart = addDays(gridStart, week * 7);
@@ -1176,8 +1176,15 @@ class DidaCalendarView extends ItemView {
       makeButton(chips, `+${hidden}`, 'dida-month-full-more', event => {
         event.stopPropagation();
         this.selectDate(date);
-      }, `查看当天全部 ${dayTasks.length} 项任务`);
+        this.openDayTasksModal(date);
+      }, `点击查看当天全部 ${dayTasks.length} 项任务`);
     }
+  }
+
+  openDayTasksModal(date, options = {}) {
+    const modal = new DayTasksModal(this.app, this.plugin, date, options);
+    modal.open();
+    return modal;
   }
 
   monthChipSortValue(task) {
@@ -1316,6 +1323,22 @@ class DidaCalendarView extends ItemView {
     });
   }
 
+  resolveTimelineHours(dateKeys, defaultStartHour, defaultEndHour) {
+    let startHour = defaultStartHour;
+    let endHour = defaultEndHour;
+    for (const key of dateKeys) {
+      for (let minute = 0; minute < 24 * 60; minute += 30) {
+        if (minute >= startHour * 60 && minute < endHour * 60) continue;
+        const scheduled = this.plugin.getTimedTasksForSlot(key, minute);
+        if (!scheduled.length) continue;
+        const hour = Math.floor(minute / 60);
+        if (hour < startHour) startHour = hour;
+        if (hour + 1 > endHour) endHour = Math.min(24, hour + 1);
+      }
+    }
+    return { startHour, endHour };
+  }
+
   renderWeek(parent) {
     const grid = parent.createDiv({ cls: 'dida-week-time-grid' });
     const weekStart = startOfIsoWeek(this.displayDate);
@@ -1357,12 +1380,14 @@ class DidaCalendarView extends ItemView {
           makeButton(cell, `+${allDayTasks.length - 2}`, 'dida-month-full-more', event => {
             event.stopPropagation();
             this.selectDate(date);
-          }, `查看当天全部 ${allDayTasks.length} 项全天任务`);
+            this.openDayTasksModal(date, { filterAllDayOnly: true });
+          }, `点击查看当天全部 ${allDayTasks.length} 项全天任务`);
         }
       }
     }
 
-    for (let minute = 8 * 60; minute < 22 * 60; minute += 30) {
+    const { startHour, endHour } = this.resolveTimelineHours(weekDays.map(d => d.key), 8, 22);
+    for (let minute = startHour * 60; minute < endHour * 60; minute += 30) {
       const isHalf = minute % 60 !== 0;
       const label = isHalf ? '' : `${String(Math.floor(minute / 60)).padStart(2, '0')}:00`;
       safeText(grid, 'div', label, `dida-week-time-label ${isHalf ? 'is-half' : ''}`);
@@ -1380,7 +1405,7 @@ class DidaCalendarView extends ItemView {
     }
     this.attachTimeGridDropTarget(grid);
     this.attachTimeRangeCreation(grid);
-    this.scrollTimeline(grid, 8, 22, includesToday);
+    this.scrollTimeline(grid, startHour, endHour, includesToday);
   }
 
   renderDayTimeline(parent) {
@@ -1405,7 +1430,8 @@ class DidaCalendarView extends ItemView {
       for (const task of allDayTasks) this.renderAllDayChip(allDayCell, task);
     }
 
-    for (let minute = 6 * 60; minute < 23 * 60; minute += 30) {
+    const { startHour, endHour } = this.resolveTimelineHours([dayKey], 6, 23);
+    for (let minute = startHour * 60; minute < endHour * 60; minute += 30) {
       const isHalf = minute % 60 !== 0;
       const label = isHalf ? '' : `${String(Math.floor(minute / 60)).padStart(2, '0')}:00`;
       safeText(grid, 'div', label, `dida-hour-label ${isHalf ? 'is-half' : ''}`);
@@ -1420,7 +1446,7 @@ class DidaCalendarView extends ItemView {
     }
     this.attachTimeGridDropTarget(grid);
     this.attachTimeRangeCreation(grid);
-    this.scrollTimeline(grid, 6, 23, isToday);
+    this.scrollTimeline(grid, startHour, endHour, isToday);
   }
 
   attachTaskDragSource(element, task) {
@@ -2734,6 +2760,140 @@ class TaskDetailsModal extends TaskScheduleModal {
   }
 }
 
+class DayTasksModal extends Modal {
+  constructor(app, plugin, date, options = {}) {
+    super(app);
+    this.plugin = plugin;
+    this.date = dateOnly(date || new Date());
+    this.filterAllDayOnly = Boolean(options.filterAllDayOnly);
+    this.customTitle = options.title || '';
+  }
+
+  getTasks() {
+    const dateKey = localDateString(this.date);
+    const list = this.filterAllDayOnly
+      ? this.plugin.getAllDayTasksForDate(dateKey)
+      : this.plugin.getTasksForDate(dateKey);
+    return list.slice().sort((a, b) => {
+      const doneA = Number(a.status) === 2 || a.completed === true;
+      const doneB = Number(b.status) === 2 || b.completed === true;
+      if (doneA !== doneB) return (doneA ? 1 : 0) - (doneB ? 1 : 0);
+      const timeVal = task => {
+        if (task.isAllDay) return 0;
+        const raw = task.startDate || task.dueDate;
+        const parsed = raw ? new Date(raw) : null;
+        return parsed && !Number.isNaN(parsed.getTime()) ? parsed.getHours() * 60 + parsed.getMinutes() : 24 * 60;
+      };
+      const timeDiff = timeVal(a) - timeVal(b);
+      if (timeDiff) return timeDiff;
+      const prioDiff = Number(b.priority || 0) - Number(a.priority || 0);
+      if (prioDiff) return prioDiff;
+      return String(a.title || '').localeCompare(String(b.title || ''));
+    });
+  }
+
+  formatTaskTimeRange(task) {
+    if (task.isAllDay) return '全天';
+    const fmt = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const start = task.startDate ? new Date(task.startDate) : null;
+    const end = task.dueDate ? new Date(task.dueDate) : null;
+    const validStart = start && !Number.isNaN(start.getTime());
+    const validEnd = end && !Number.isNaN(end.getTime());
+    if (validStart && validEnd && end > start && localDateString(start) === localDateString(end)) {
+      return `${fmt(start)}–${fmt(end)}`;
+    }
+    if (validStart) return fmt(start);
+    if (validEnd) return fmt(end);
+    return '全天';
+  }
+
+  priorityClass(priority) {
+    const value = Number(priority || 0);
+    if (value >= 5) return 'is-priority-high';
+    if (value >= 3) return 'is-priority-med';
+    if (value >= 1) return 'is-priority-low';
+    return '';
+  }
+
+  onOpen() {
+    this.renderContent();
+  }
+
+  renderContent() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.addClass('dida-modal');
+    contentEl.addClass('dida-day-tasks-modal');
+
+    const tasks = this.getTasks();
+    const completed = tasks.filter(task => Number(task.status) === 2 || task.completed === true).length;
+    const header = contentEl.createDiv({ cls: 'dida-day-tasks-header' });
+    const titleWrap = header.createDiv();
+    const heading = this.customTitle || `${formatDateLabel(this.date)} · ${this.filterAllDayOnly ? '全天任务' : '全部任务'}`;
+    safeText(titleWrap, 'h3', heading);
+    safeText(titleWrap, 'div', `共 ${tasks.length} 项任务 · 点击任务查看或编辑`, 'dida-modal-subtitle');
+    makeButton(header, '＋ 添加任务', 'dida-add-button', () => {
+      this.close();
+      new AddTaskModal(this.app, this.plugin, this.date).open();
+    });
+
+    const summary = contentEl.createDiv({ cls: 'dida-day-tasks-summary' });
+    safeText(summary, 'span', `${tasks.length - completed} 项待办`, 'dida-summary-pill');
+    if (completed > 0) safeText(summary, 'span', `${completed} 项已完成`, 'dida-summary-pill is-muted');
+
+    const list = contentEl.createDiv({ cls: 'dida-task-list dida-day-tasks-list' });
+    if (!tasks.length) {
+      safeText(list, 'div', '这一天没有任务', 'dida-empty-state');
+      return;
+    }
+
+    for (const task of tasks) {
+      const done = Number(task.status) === 2 || task.completed === true;
+      const row = list.createDiv({ cls: `dida-task-row ${done ? 'is-complete' : ''}`.trim() });
+      const projectColor = this.plugin.getProjectColor(task.projectId) || sanitizeProjectColor(task.projectColor);
+      if (projectColor && !done) row.style.setProperty('--dida-project-color', projectColor);
+      const prioCls = done ? '' : this.priorityClass(task.priority);
+      const check = makeButton(row, done ? '✓' : '', `dida-task-check ${done ? 'is-checked' : ''} ${prioCls}`.trim(), async event => {
+        event?.stopPropagation?.();
+        const ok = await this.plugin.completeTask(task);
+        if (ok) this.renderContent();
+      }, done ? '已完成' : '完成任务');
+      const body = row.createDiv({ cls: 'dida-task-main' });
+      safeText(body, 'div', task.title || '未命名任务', 'dida-task-title');
+      const descText = String(task.desc ?? task.content ?? '').trim();
+      if (descText) {
+        const firstLine = descText.split('\n').map(line => line.trim()).find(Boolean) || '';
+        safeText(body, 'div', firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine, 'dida-task-desc');
+      }
+      const meta = body.createDiv({ cls: 'dida-task-meta' });
+      const projectDot = meta.createSpan({ cls: `dida-project-dot ${done ? 'is-complete' : ''}` });
+      if (projectColor && !done) projectDot.style.backgroundColor = projectColor;
+      safeText(meta, 'span', `${this.formatTaskTimeRange(task)} · ${task.projectName || '滴答清单'}`);
+      const repeatText = formatRepeatRule(task.repeatFlag);
+      if (repeatText) safeText(meta, 'span', `↻ ${repeatText}`, 'dida-task-repeat');
+      for (const tag of normalizeTaskTags(task.tags)) safeText(meta, 'span', `#${tag}`, 'dida-task-tag');
+      const link = this.plugin.settings.taskNoteLinks?.[task.id];
+      if (link) {
+        const noteLink = makeButton(meta, `↗ ${link.title || link.path}`, 'dida-task-note-indicator', event => {
+          event?.stopPropagation?.();
+          this.close();
+          void this.plugin.openLinkedNote(link.path);
+        }, '打开关联笔记');
+        noteLink.addClass('dida-inline-note-link');
+      }
+      row.addEventListener('click', event => {
+        if (event.target === check || check.contains?.(event.target)) return;
+        this.close();
+        new TaskDetailsModal(this.app, this.plugin, task).open();
+      });
+    }
+  }
+
+  onClose() {
+    this.contentEl?.empty?.();
+  }
+}
+
 class WeeklyReportModal extends Modal {
   constructor(app, plugin, date) {
     super(app);
@@ -2908,7 +3068,6 @@ class DidaSettingTab extends PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl('h2', { text: 'Dida Calendar' });
     containerEl.createEl('p', { text: '只配置连接与周报位置，其余保持简单。' });
 
     let pendingToken = this.plugin.api.getToken();
@@ -2983,7 +3142,7 @@ class DidaSettingTab extends PluginSettingTab {
         }
       }));
 
-    containerEl.createEl('h3', { text: '视图' });
+    new Setting(containerEl).setName('视图').setHeading();
     new Setting(containerEl)
       .setName('自定义视图')
       .setDesc('选择顶部显示的内置视图（日 / 周 / 月 / 摘要）、调整顺序或管理自定义摘要视图。')
@@ -2991,7 +3150,7 @@ class DidaSettingTab extends PluginSettingTab {
         new CustomizeViewsModal(this.app, this.plugin).open();
       }));
 
-    containerEl.createEl('h3', { text: '周报' });
+    new Setting(containerEl).setName('周报').setHeading();
     new Setting(containerEl)
       .setName('周报保存目录')
       .setDesc('相对于当前 Vault 的路径。')
@@ -3013,7 +3172,7 @@ class DidaSettingTab extends PluginSettingTab {
         await this.plugin.saveSettings();
       }));
 
-    containerEl.createEl('h3', { text: '滴答笔记 NOTE 同步' });
+    new Setting(containerEl).setName('滴答笔记 NOTE 同步').setHeading();
     new Setting(containerEl)
       .setName('目标笔记清单')
       .setDesc('请在滴答清单中使用类型为「笔记」的清单。仅同步这里选中的清单。')
@@ -3798,6 +3957,20 @@ class DidaObsidianPlugin extends Plugin {
     try {
       await this.ensureCacheLoaded();
       await this.api.completeTask(task);
+      const isRecurring = Boolean(String(task.repeatFlag || '').trim());
+      if (isRecurring) {
+        // Completing a recurring task in Dida advances it to the next occurrence rather
+        // than leaving it permanently completed; refresh so the calendar shows the next cycle.
+        this.clearCompletedRangeCache?.();
+        try {
+          await this.refreshFromRemote(false);
+          new Notice('重复任务已完成，已同步下一次循环。');
+        } catch (_) {
+          this.refreshViews();
+          new Notice('重复任务已完成，但刷新下一次循环失败，请稍后手动同步。');
+        }
+        return true;
+      }
       const completedAt = new Date().toISOString();
       task.status = 2;
       task.completed = true;
@@ -3979,6 +4152,7 @@ class DidaObsidianPlugin extends Plugin {
         record.lastSyncedTitle = remoteTitle;
         record.missing = false;
         record.conflict = false;
+        delete record.conflictMergedHash;
         await this.saveSettings();
         created++;
         messages.push(`${remoteTitle}：本地文件已丢失，已从滴答重新导入。`);
@@ -3989,19 +4163,30 @@ class DidaObsidianPlugin extends Plugin {
       const localHash = hashText(localContent);
       const remoteHash = hashText(remoteContent);
       const baseline = record.lastSyncedHash;
-      const localChanged = localHash !== baseline;
-      const remoteChanged = remoteHash !== baseline;
+      let localChanged = localHash !== baseline;
+      let remoteChanged = remoteHash !== baseline;
 
-      if (record.conflict && !localChanged) {
-        // A previous conflict is still waiting to be tidied by hand; do not touch either side.
-        messages.push(`${remoteTitle}：上次同步的冲突尚未整理，本轮跳过。`);
-        continue;
+      if (record.conflict) {
+        const uneditedConflict = record.conflictMergedHash
+          ? localHash === record.conflictMergedHash
+          : localHash === baseline;
+        if (uneditedConflict) {
+          // A previous conflict is still waiting to be tidied by hand; do not touch either side.
+          messages.push(`${remoteTitle}：上次同步的冲突尚未整理，本轮跳过。`);
+          continue;
+        }
+        if (!record.conflictMergedHash && !localContent.includes('【dida 冲突】')) {
+          // Recover legacy conflict records where lastSyncedHash stored hash(merged):
+          // once the conflict banner has been removed, push the user's resolved version.
+          remoteChanged = false;
+        }
       }
 
-      if (localChanged && remoteChanged && localHash === remoteHash) {
+      if (localHash === remoteHash && (localChanged || remoteChanged || record.conflict)) {
         record.lastSyncedHash = remoteHash;
         record.lastSyncedTitle = remoteTitle;
         record.conflict = false;
+        delete record.conflictMergedHash;
         await this.saveSettings();
         continue;
       }
@@ -4018,7 +4203,10 @@ class DidaObsidianPlugin extends Plugin {
           messages.push(`${remoteTitle}：同步期间文件又被编辑，本轮跳过，请稍后重试。`);
           continue;
         }
-        record.lastSyncedHash = hashText(merged);
+        // Anchor lastSyncedHash to remoteHash and store conflictMergedHash separately so
+        // editing the merged file pushes cleanly unless remote also changes again.
+        record.lastSyncedHash = remoteHash;
+        record.conflictMergedHash = hashText(merged);
         record.lastSyncedTitle = remoteTitle;
         record.conflict = true;
         await this.saveSettings();
@@ -4044,6 +4232,7 @@ class DidaObsidianPlugin extends Plugin {
         record.lastSyncedHash = remoteHash;
         record.lastSyncedTitle = remoteTitle;
         record.conflict = false;
+        delete record.conflictMergedHash;
         await this.saveSettings();
         updated++;
         continue;
@@ -4062,6 +4251,7 @@ class DidaObsidianPlugin extends Plugin {
         record.lastSyncedHash = localHash;
         record.lastSyncedTitle = remoteTitle;
         record.conflict = false;
+        delete record.conflictMergedHash;
         await this.saveSettings();
         pushed++;
         continue;
@@ -4157,6 +4347,7 @@ DidaObsidianPlugin.__test = {
   compactTaskForCache,
   DidaApiClient,
   DidaCalendarView,
+  DayTasksModal,
 };
 
 module.exports = DidaObsidianPlugin;
