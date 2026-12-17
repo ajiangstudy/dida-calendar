@@ -100,8 +100,8 @@
 .dida-summary-select-pill { display: inline-flex; align-items: center; gap: 5px; height: 27px; padding: 0 7px; border-radius: 9px; border: 1px solid var(--dida-line); background: var(--background-primary); transition: border-color .15s var(--dida-ease), background .15s var(--dida-ease); }
 .dida-summary-select-pill:hover { border-color: var(--text-faint); }
 .dida-summary-select-pill.is-tinted { background: color-mix(in srgb, var(--dida-project-color, var(--dida-accent)) 9%, var(--background-primary)); border-color: color-mix(in srgb, var(--dida-project-color, var(--dida-accent)) 38%, var(--dida-line)); }
-.dida-summary-select { border: 0 !important; background: transparent !important; box-shadow: none !important; color: var(--text-normal); font-size: 10px; font-weight: 550; padding: 0 14px 0 0; height: 25px; line-height: 25px; cursor: pointer; max-width: 190px; }
-.dida-summary-select:focus { outline: none; box-shadow: none !important; }
+.dida-calendar-view .dida-summary-select-pill select.dida-summary-select { border: 0; background: transparent; box-shadow: none; color: var(--text-normal); font-size: 10px; font-weight: 550; padding: 0 14px 0 0; height: 25px; line-height: 25px; cursor: pointer; max-width: 190px; }
+.dida-calendar-view .dida-summary-select-pill select.dida-summary-select:focus { outline: none; box-shadow: none; }
 .dida-summary-more-btn { height: 27px; padding: 0 9px; border-radius: 9px; border: 1px solid var(--dida-line); background: var(--background-primary); color: var(--text-muted); font-size: 10px; font-weight: 550; transition: background .15s var(--dida-ease), border-color .15s var(--dida-ease), color .15s var(--dida-ease); }
 .dida-summary-more-btn:hover { background: var(--dida-surface-2); color: var(--text-normal); }
 .dida-summary-more-btn.is-active { background: var(--dida-accent-soft); border-color: color-mix(in srgb, var(--dida-accent) 42%, transparent); color: var(--dida-accent-strong); font-weight: 650; }
@@ -234,7 +234,11 @@
 .dida-time-head { position: sticky; top: 0; z-index: 3; background: var(--background-primary); }
 .dida-time-hint { position: sticky; top: 0; z-index: 3; text-align: left; color: var(--text-muted); background: var(--background-primary); padding-left: 7px; }
 .dida-hour-slot { position: relative; touch-action: none; }
-.dida-week-time-head.is-drop-target, .dida-week-allday-cell.is-drop-target, .dida-day-allday-cell.is-drop-target, .dida-time-slot.is-drop-target, .dida-month-full-cell.is-drop-target { background: var(--dida-accent-soft) !important; outline: 1.5px dashed color-mix(in srgb, var(--dida-accent) 70%, transparent); outline-offset: -2px; }
+.dida-calendar-view .dida-week-time-head.is-drop-target,
+.dida-calendar-view .dida-week-allday-cell.is-drop-target,
+.dida-calendar-view .dida-day-allday-cell.is-drop-target,
+.dida-calendar-view .dida-time-slot.is-drop-target,
+.dida-calendar-view .dida-month-full-cell.is-drop-target { background: var(--dida-accent-soft); outline: 1.5px dashed color-mix(in srgb, var(--dida-accent) 70%, transparent); outline-offset: -2px; }
 .dida-task-row[draggable="true"] { cursor: grab; }
 .dida-task-row.is-dragging { opacity: .42; cursor: grabbing; }
 
@@ -308,7 +312,7 @@
 
 /* ─ Motion & responsive ────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
-  .dida-calendar-view *, .dida-modal * { transition: none !important; animation: none !important; }
+  .dida-calendar-view *, .dida-modal * { transition: none; animation: none; }
 }
 @media (max-width: 430px) {
   .dida-calendar-section { padding: 11px 9px; }

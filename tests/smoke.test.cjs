@@ -63,6 +63,8 @@ const {
   formatRepeatRule,
   hashText,
   hasUnsupportedNoteMarkdown,
+  wikilinksToObsidianUri,
+  obsidianUriToWikilinks,
   sanitizeProjectColor,
   normalizeTaskTags,
   resolveSummaryDateRange,
@@ -108,12 +110,29 @@ assert.equal(formatRepeatRule('RRULE:FREQ=MONTHLY;BYMONTHDAY=15'), '每月（每
 assert.equal(formatRepeatRule('RRULE:FREQ=FORTNIGHTLY'), 'RRULE:FREQ=FORTNIGHTLY');
 assert.equal(hashText('a\r\nb'), hashText('a\nb'));
 assert.deepEqual(hasUnsupportedNoteMarkdown('普通段落\n- 列表'), []);
-assert.deepEqual(hasUnsupportedNoteMarkdown('[[双链]]'), ['Obsidian 双链']);
-assert.deepEqual(hasUnsupportedNoteMarkdown('![[图片.png]]'), ['Obsidian 嵌入']);
-assert.deepEqual(hasUnsupportedNoteMarkdown('[[双链]] 和 ![[图片.png]]'), ['Obsidian 嵌入', 'Obsidian 双链']);
+assert.deepEqual(hasUnsupportedNoteMarkdown('[[双链]]'), []);
+assert.deepEqual(hasUnsupportedNoteMarkdown('![[图片.png]]'), ['Obsidian 本地嵌入']);
+assert.deepEqual(hasUnsupportedNoteMarkdown('[[双链]] 和 ![[图片.png]]'), ['Obsidian 本地嵌入']);
 assert.deepEqual(hasUnsupportedNoteMarkdown('![截图](https://img.example.com/a.png)'), []);
 assert.ok(hasUnsupportedNoteMarkdown('![截图](attachments/a.png)').length > 0);
-assert.ok(hasUnsupportedNoteMarkdown('---\ntitle: hi\n---\n正文').includes('YAML 属性区'));
+assert.deepEqual(hasUnsupportedNoteMarkdown('---\ntitle: hi\n---\n正文\n```js\n1+1\n```'), []);
+assert.deepEqual(hasUnsupportedNoteMarkdown('<% tp.date.now() %>'), ['Templater 语法']);
+
+// Wikilink <-> Obsidian URI conversion is reversible, ignores embeds & code, and scopes to current vault.
+const sampleMd = '完成[[beayy体验]]和[[目录/计划 (2)|别名]]以及[[笔记#总结]]，保留`[[行内代码]]`和\n```\n[[代码块]]\n```\n以及![[本地图.png]]';
+const sampleUri = wikilinksToObsidianUri(sampleMd, 'ajiang');
+assert.match(sampleUri, /\[beayy体验\]\(obsidian:\/\/open\?vault=ajiang&file=beayy%E4%BD%93%E9%AA%8C\)/);
+assert.match(sampleUri, /\[别名\]\(obsidian:\/\/open\?vault=ajiang&file=%E7%9B%AE%E5%BD%95%2F%E8%AE%A1%E5%88%92%20%282%29\)/);
+assert.match(sampleUri, /\[笔记#总结\]\(obsidian:\/\/open\?vault=ajiang&file=%E7%AC%94%E8%AE%B0%23%E6%80%BB%E7%BB%93\)/);
+assert.equal(sampleUri.includes('`[[行内代码]]`'), true, 'inline code wikilink is untouched');
+assert.equal(sampleUri.includes('```\n[[代码块]]\n```'), true, 'fenced code block wikilink is untouched');
+assert.equal(sampleUri.includes('![[本地图.png]]'), true, 'local embed is untouched');
+assert.equal(obsidianUriToWikilinks(sampleUri, 'ajiang'), sampleMd, 'URI round-trips back to exact original wikilinks');
+assert.equal(
+  obsidianUriToWikilinks('[其他库](obsidian://open?vault=other&file=foo)', 'ajiang'),
+  '[其他库](obsidian://open?vault=other&file=foo)',
+  'links to another vault are left untouched'
+);
 assert.equal(sanitizeProjectColor('#F18181'), '#F18181');
 assert.equal(sanitizeProjectColor('red; background:url(x)'), '');
 assert.deepEqual(normalizeTaskTags('#工作, 复盘，重要 工作'), ['工作', '复盘', '重要']);
@@ -664,12 +683,134 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     conflictRec.conflict = true;
     delete conflictRec.conflictMergedHash;
     conflictRec.lastSyncedHash = hashText(legacyMerged);
+    conflictRec.lastSyncedRemoteHash = hashText(legacyMerged);
     remoteBody = '旧远端';
     vaultStore.set(notePath, '旧冲突手工整理完成');
     pushedBodies = [];
     await notePlugin.syncNotesNow(false);
     assert.deepEqual(pushedBodies, ['旧冲突手工整理完成'], 'legacy conflict record recovers cleanly once banner is removed');
     assert.equal(conflictRec.conflict, false);
+
+    // Full NOTE sync enhancements:
+    // 1) Opt-in wikilink <-> obsidian:// URI conversion (default off, toggleable cleanly without loops)
+    // 2) Auto-uploading newly created local notes in noteSyncFolder (including empty files) while ignoring outside files
+    // 3) Importing remote notes with omitted/undefined content as empty files
+    // 4) Syncing local file renames to remote NOTE titles
+    const syncVault = new Map();
+    const syncFileObjs = new Map();
+    const makeSyncFile = (p, body) => {
+      const f = Object.assign(new StubBase(), { path: p, basename: p.split('/').pop().replace(/\.md$/i, ''), extension: 'md' });
+      syncVault.set(p, body);
+      syncFileObjs.set(p, f);
+      return f;
+    };
+    makeSyncFile('滴答同步/笔记/年度计划.md', '后续计划\n- [ ] 完成[[beayy体验]]');
+    makeSyncFile('滴答同步/笔记/beayy体验.md', '');
+    makeSyncFile('普通笔记/不要自动上传.md', '私密草稿');
+
+    const remoteNotes = [
+      { id: 'r-plan', projectId: 'note-p', title: '年度计划', content: '后续计划', kind: 'NOTE' },
+      { id: 'r-empty', projectId: 'note-p', title: '远端空笔记', kind: 'NOTE' }, // content omitted by API
+    ];
+    let nextNewId = 1;
+    const syncPlugin = new Plugin();
+    syncPlugin.manifest = { id: 'dida-calendar', dir: '.obsidian/plugins/dida-calendar' };
+    syncPlugin.settings = {
+      noteSyncProjectId: 'note-p',
+      noteSyncFolder: '滴答同步/笔记',
+      noteAutoUploadNewInFolder: true,
+      noteConvertWikilinksToUri: false,
+      noteSyncRecords: [{
+        noteId: 'r-plan',
+        projectId: 'note-p',
+        path: '滴答同步/笔记/年度计划.md',
+        lastSyncedHash: hashText('后续计划'),
+        lastSyncedTitle: '年度计划',
+        lastSyncedBasename: '年度计划',
+      }],
+    };
+    syncPlugin.saveSettings = async () => {};
+    syncPlugin.ensureNoteFolder = async () => {};
+    syncPlugin.app = {
+      vault: {
+        getName: () => 'ajiang',
+        getAbstractFileByPath: p => syncFileObjs.get(p) || null,
+        getMarkdownFiles: () => [...syncFileObjs.values()],
+        read: async f => syncVault.get(f.path),
+        create: async (p, content) => { makeSyncFile(p, content); },
+        process: async (f, fn) => {
+          const next = fn(syncVault.get(f.path));
+          syncVault.set(f.path, next);
+          return next;
+        },
+        rename: async (f, nextPath) => {
+          const body = syncVault.get(f.path);
+          syncVault.delete(f.path);
+          syncFileObjs.delete(f.path);
+          f.path = nextPath;
+          f.basename = nextPath.split('/').pop().replace(/\.md$/i, '');
+          syncVault.set(nextPath, body);
+          syncFileObjs.set(nextPath, f);
+        },
+      },
+    };
+    syncPlugin.api = {
+      getNotes: async () => remoteNotes.map(n => ({ ...n })),
+      createNote: async ({ title, projectId, content }) => {
+        const item = { id: `r-new-${nextNewId++}`, projectId, title, content, kind: 'NOTE' };
+        remoteNotes.push(item);
+        return item;
+      },
+      updateNote: async (note, content, title) => {
+        const target = remoteNotes.find(n => n.id === note.id);
+        target.content = content;
+        target.title = title;
+      },
+      verifyNoteUpdate: async (pid, nid, title, content) => {
+        const target = remoteNotes.find(n => n.id === nid);
+        assert.equal(target.title, title);
+        assert.equal(target.content, content);
+        return target;
+      },
+    };
+
+    // Run 1 (URI conversion OFF): wikilinks push verbatim, empty local note auto-uploads, empty remote note imports, outside file untouched.
+    const r1 = await syncPlugin.syncNotesNow(false);
+    assert.equal(remoteNotes.find(n => n.id === 'r-plan').content, '后续计划\n- [ ] 完成[[beayy体验]]', 'wikilink stays raw when conversion setting is off');
+    assert.equal(remoteNotes.some(n => n.title === 'beayy体验'), true, 'new empty note inside sync folder auto-uploads');
+    assert.equal(remoteNotes.some(n => n.title === '不要自动上传'), false, 'notes outside sync folder are never uploaded');
+    assert.equal(syncVault.has('滴答同步/笔记/远端空笔记.md'), true, 'remote note with omitted content imports as empty file');
+    assert.equal(syncVault.get('滴答同步/笔记/远端空笔记.md'), '');
+    assert.equal(r1.created, 1);
+    assert.equal(r1.pushed, 2);
+
+    // Run 2 (toggle URI conversion ON without editing): remote updates to obsidian:// URI while Obsidian keeps [[wikilink]].
+    syncPlugin.settings.noteConvertWikilinksToUri = true;
+    const r2 = await syncPlugin.syncNotesNow(false);
+    const planRemote = remoteNotes.find(n => n.id === 'r-plan');
+    assert.match(planRemote.content, /\[beayy体验\]\(obsidian:\/\/open\?vault=ajiang&file=beayy%E4%BD%93%E9%AA%8C\)/, 'enabling URI setting converts remote wikilinks to obsidian://');
+    assert.equal(syncVault.get('滴答同步/笔记/年度计划.md'), '后续计划\n- [ ] 完成[[beayy体验]]', 'local Obsidian file retains native wikilink');
+    assert.equal(r2.pushed, 1);
+
+    // Run 3 (steady state with URI ON): no-op, zero conflicts or redundant pushes.
+    const r3 = await syncPlugin.syncNotesNow(false);
+    assert.equal(r3.pushed, 0);
+    assert.equal(r3.updated, 0);
+    assert.equal(r3.conflicts, 0);
+
+    // Run 4 (remote edits a line in Dida while keeping clickable URI link): pulls back cleanly and restores [[wikilink]] in Obsidian.
+    planRemote.content = `${planRemote.content}\n- [ ] 手机端新增一条`;
+    const r4 = await syncPlugin.syncNotesNow(false);
+    assert.equal(r4.updated, 1);
+    assert.equal(syncVault.get('滴答同步/笔记/年度计划.md'), '后续计划\n- [ ] 完成[[beayy体验]]\n- [ ] 手机端新增一条', 'remote edit pulls back with wikilink restored');
+
+    // Run 5 (local rename in Obsidian): pushes updated title to Dida even when content is unchanged.
+    const planFile = syncFileObjs.get('滴答同步/笔记/年度计划.md');
+    await syncPlugin.app.vault.rename(planFile, '滴答同步/笔记/2027年度计划.md');
+    await syncPlugin.handleVaultRename(planFile, '滴答同步/笔记/年度计划.md');
+    const r5 = await syncPlugin.syncNotesNow(false);
+    assert.equal(r5.pushed, 1);
+    assert.equal(planRemote.title, '2027年度计划', 'local file rename syncs new title to Dida NOTE');
   } finally {
     Plugin.__test.DidaApiClient.prototype.request = prevRequestUrl;
   }

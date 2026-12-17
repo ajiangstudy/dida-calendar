@@ -44,6 +44,8 @@ const DEFAULT_SETTINGS = {
   lastNoteSyncAt: '',
   noteAutoSyncOnStartup: true,
   noteAutoSyncMinutes: 0,
+  noteAutoUploadNewInFolder: true,
+  noteConvertWikilinksToUri: false,
   selectedView: 'month',
   visibleViews: ['day', 'week', 'month', 'summary'],
   customViews: [],
@@ -457,21 +459,84 @@ function hashText(value) {
 
 function hasUnsupportedNoteMarkdown(content) {
   const source = String(content || '');
+  // Plain-text Markdown & Obsidian syntax (wikilinks, code blocks, tables, callouts,
+  // YAML frontmatter, comments, http/https images) round-trips safely as text in Dida
+  // and is verified via verifyNoteUpdate. Only block local media/embeds that cannot be
+  // uploaded as text or unrendered template directives.
   const checks = [
-    [/!\[\[/, 'Obsidian 嵌入'],
-    [/(?<!\!)\[\[[^\]]+\]\]/, 'Obsidian 双链'],
-    // Image-host (http/https) links are lossless text and sync fine; only
-    // local-path images would break on the Dida side, so those still block.
-    [/!\[[^\]]*\]\((?!https?:\/\/)[^)]*\)/, 'Markdown 图片'],
-    [/<\/?[a-z][^>]*>/i, 'HTML 标签'],
-    [/^\s*>\s*\[!/m, 'Callout'],
-    [/^\s*```/m, '代码块'],
-    [/^\s*\|.*\|\s*$/m, 'Markdown 表格'],
+    [/!\[\[/, 'Obsidian 本地嵌入'],
+    [/!\[[^\]]*\]\((?!https?:\/\/)[^)]*\)/, '本地路径图片'],
     [/<%[\s\S]*?%>/, 'Templater 语法'],
-    [/^---\s*\n[\s\S]*?\n---\s*(?:\n|$)/, 'YAML 属性区'],
-    [/^\s*%%[\s\S]*?%%/m, 'Obsidian 注释块'],
   ];
   return checks.filter(([pattern]) => pattern.test(source)).map(([, label]) => label);
+}
+
+function encodeObsidianUriParam(value) {
+  return encodeURIComponent(String(value || ''))
+    .replace(/\(/g, '%28')
+    .replace(/\)/g, '%29');
+}
+
+function splitMarkdownCodeSegments(content) {
+  const source = String(content || '');
+  const segments = [];
+  const pattern = /(```[\s\S]*?```|`[^`\r\n]+`)/g;
+  let lastIndex = 0;
+  let match;
+  while ((match = pattern.exec(source)) !== null) {
+    if (match.index > lastIndex) {
+      segments.push({ code: false, text: source.slice(lastIndex, match.index) });
+    }
+    segments.push({ code: true, text: match[0] });
+    lastIndex = pattern.lastIndex;
+  }
+  if (lastIndex < source.length) {
+    segments.push({ code: false, text: source.slice(lastIndex) });
+  }
+  return segments;
+}
+
+function wikilinksToObsidianUri(content, vaultName = '') {
+  const vault = String(vaultName || '').trim();
+  const vaultQuery = vault ? `vault=${encodeObsidianUriParam(vault)}&` : '';
+  return splitMarkdownCodeSegments(content).map(seg => {
+    if (seg.code) return seg.text;
+    return seg.text.replace(/\[\[([^\]\r\n]+)\]\]/g, (full, inner, offset, str) => {
+      if (offset > 0 && str[offset - 1] === '!') return full;
+      const pipeIndex = inner.indexOf('|');
+      const target = (pipeIndex >= 0 ? inner.slice(0, pipeIndex) : inner).trim();
+      const alias = (pipeIndex >= 0 ? inner.slice(pipeIndex + 1) : '').trim();
+      if (!target) return full;
+      const label = (alias || target).replace(/\]/g, '\\]');
+      return `[${label}](obsidian://open?${vaultQuery}file=${encodeObsidianUriParam(target)})`;
+    });
+  }).join('');
+}
+
+function obsidianUriToWikilinks(content, vaultName = '') {
+  const expectedVault = String(vaultName || '').trim();
+  return splitMarkdownCodeSegments(content).map(seg => {
+    if (seg.code) return seg.text;
+    return seg.text.replace(/\[((?:\\\]|[^\]\r\n])+)\]\(obsidian:\/\/open\?([^)\s]+)\)/g, (full, rawLabel, query, offset, str) => {
+      if (offset > 0 && str[offset - 1] === '!') return full;
+      const params = new URLSearchParams(query);
+      const fileParam = params.get('file');
+      if (!fileParam) return full;
+      const linkVault = (params.get('vault') || '').trim();
+      if (linkVault && expectedVault && linkVault !== expectedVault) return full;
+      if (!linkVault && expectedVault) return full;
+      const target = fileParam.trim();
+      if (!target) return full;
+      const label = rawLabel.replace(/\\\]/g, ']');
+      return label === target ? `[[${target}]]` : `[[${target}|${label}]]`;
+    });
+  }).join('');
+}
+
+function basenameOfPath(filePath) {
+  const normalized = normalizePath(String(filePath || ''));
+  const last = normalized.split('/').pop() || '';
+  return last.replace(/\.md$/i, '');
 }
 
 function sanitizeProjectColor(value) {
@@ -769,9 +834,12 @@ class DidaApiClient {
     const notes = await this.getNotes(projectId);
     const updated = notes.find(item => item.id === noteId);
     if (!updated) throw new Error('更新请求已提交，但暂时无法从滴答读取该 NOTE；本地同步基准未前移，请稍后重试。');
-    const body = typeof updated.content === 'string' ? updated.content : (typeof updated.desc === 'string' ? updated.desc : null);
+    const expectedText = String(expectedContent ?? '');
+    const body = typeof updated.content === 'string'
+      ? updated.content
+      : (typeof updated.desc === 'string' ? updated.desc : (expectedText === '' ? '' : null));
     if (body === null) throw new Error('滴答未返回更新后的 NOTE 正文；本地同步基准未前移。');
-    if (hashText(body) !== hashText(expectedContent) || String(updated.title || '') !== String(expectedTitle || '')) {
+    if (hashText(body) !== hashText(expectedText) || String(updated.title || '') !== String(expectedTitle || '')) {
       throw new Error('滴答返回的 NOTE 与本次提交内容不一致；本地同步基准未前移，原文已保留。');
     }
     return updated;
@@ -3181,13 +3249,33 @@ class DidaSettingTab extends PluginSettingTab {
         const noteProjects = (this.plugin.settings.cachedProjects || []).filter(project => String(project.kind || '').toUpperCase() === 'NOTE' || String(project.viewMode || '').toLowerCase() === 'note');
         for (const project of noteProjects) dropdown.addOption(project.id, project.name || project.id);
         dropdown.setValue(this.plugin.settings.noteSyncProjectId || '');
-        dropdown.onChange(async value => { this.plugin.settings.noteSyncProjectId = value; await this.plugin.saveSettings(); });
+        dropdown.onChange(async value => {
+          this.plugin.settings.noteSyncProjectId = value;
+          await this.plugin.saveSettings();
+          this.plugin.scheduleNoteSyncInterval();
+          this.plugin.updateStatusBar();
+          this.display();
+        });
       });
     new Setting(containerEl)
       .setName('笔记保存目录')
       .setDesc('滴答 NOTE 拉取到 Obsidian 时保存到这里。已有文件不会被覆盖。')
       .addText(text => text.setPlaceholder('滴答同步/笔记').setValue(this.plugin.settings.noteSyncFolder).onChange(async value => {
         this.plugin.settings.noteSyncFolder = value.trim() || '滴答同步/笔记';
+        await this.plugin.saveSettings();
+      }));
+    new Setting(containerEl)
+      .setName('自动上传同步目录中的新建笔记')
+      .setDesc('开启后，同步时会自动将在「笔记保存目录」内新建的未关联 Markdown 笔记上传为滴答 NOTE；不会扫描 Vault 其他目录。')
+      .addToggle(toggle => toggle.setValue(this.plugin.settings.noteAutoUploadNewInFolder !== false).onChange(async value => {
+        this.plugin.settings.noteAutoUploadNewInFolder = value;
+        await this.plugin.saveSettings();
+      }));
+    new Setting(containerEl)
+      .setName('上传时将双链转为 Obsidian 跳转链接')
+      .setDesc('开启后，上传到滴答的 [[双链]] 会自动转为可点击的 obsidian:// 跳转链接，在滴答中点击可直接跳回 Obsidian；拉回本地时自动还原为 [[双链]]。关闭则保持原始 [[双链]] 文本。')
+      .addToggle(toggle => toggle.setValue(Boolean(this.plugin.settings.noteConvertWikilinksToUri)).onChange(async value => {
+        this.plugin.settings.noteConvertWikilinksToUri = value;
         await this.plugin.saveSettings();
       }));
     new Setting(containerEl)
@@ -3199,24 +3287,44 @@ class DidaSettingTab extends PluginSettingTab {
       }));
     new Setting(containerEl)
       .setName('自动同步间隔（分钟）')
-      .setDesc('每 N 分钟自动同步一次 NOTE，0 表示关闭。修改后重新加载插件生效。')
+      .setDesc('每 N 分钟自动同步一次 NOTE，0 表示关闭。修改后立即生效。')
       .addText(text => text.setPlaceholder('0').setValue(String(this.plugin.settings.noteAutoSyncMinutes || 0)).onChange(async value => {
         const minutes = Math.max(0, Math.floor(Number(value) || 0));
         this.plugin.settings.noteAutoSyncMinutes = minutes;
         await this.plugin.saveSettings();
+        this.plugin.scheduleNoteSyncInterval();
       }));
     new Setting(containerEl)
       .setName('立即同步 NOTE')
-      .setDesc('拉取选中清单中的滴答笔记，并同步已关联文件的安全变更。')
+      .setDesc('拉取选中清单中的滴答笔记，并同步已关联文件及同步目录内的新建笔记。')
       .addButton(button => button.setButtonText('同步笔记').setCta().onClick(async () => {
         button.setDisabled(true);
         try { await this.plugin.syncNotesNow(true); }
-        catch (error) { new Notice(`NOTE 同步失败：${error.message}`);        }
-        finally { button.setDisabled(false); button.setButtonText('同步笔记'); }
+        catch (error) { new Notice(`NOTE 同步失败：${error.message}`); }
+        finally {
+          button.setDisabled(false);
+          button.setButtonText('同步笔记');
+          this.display();
+        }
       }));
     safeText(containerEl, 'p', this.plugin.settings.lastNoteSyncAt
       ? `上次 NOTE 同步：${formatCompletionTime(this.plugin.settings.lastNoteSyncAt)}，已关联 ${this.plugin.settings.noteSyncRecords.length} 篇笔记。`
       : '尚未同步 NOTE。选择清单后点击「同步笔记」开始。', 'dida-modal-hint');
+
+    const issues = this.plugin.getNoteSyncIssues();
+    if (issues.length) {
+      new Setting(containerEl).setName(`待处理的 NOTE 同步异常（${issues.length}）`).setHeading();
+      for (const issue of issues) {
+        const item = new Setting(containerEl)
+          .setName(issue.title || issue.path || '未命名笔记')
+          .setDesc(issue.reason);
+        if (issue.path) {
+          item.addButton(btn => btn.setButtonText('打开笔记').onClick(() => {
+            void this.plugin.openLinkedNote(issue.path);
+          }));
+        }
+      }
+    }
   }
 }
 
@@ -3243,6 +3351,8 @@ class DidaObsidianPlugin extends Plugin {
     this._unloaded = false;
     this._workspaceReady = false;
     this._startupSyncTimer = null;
+    this._noteSyncIntervalId = null;
+    this._lastNoteSyncErrors = [];
     this._taskIndex = null;
     this._taskIndexDirty = true;
     this._taskSyncPromise = null;
@@ -3328,22 +3438,63 @@ class DidaObsidianPlugin extends Plugin {
   }
 
   scheduleNoteSyncInterval() {
+    if (this._noteSyncIntervalId !== null && typeof window !== 'undefined' && typeof window.clearInterval === 'function') {
+      window.clearInterval(this._noteSyncIntervalId);
+      this._noteSyncIntervalId = null;
+    }
     if (!this.settings.noteSyncProjectId) return;
     const minutes = Math.max(0, Math.floor(Number(this.settings.noteAutoSyncMinutes) || 0));
     if (minutes > 0 && typeof window !== 'undefined' && typeof window.setInterval === 'function') {
-      this.registerInterval(window.setInterval(() => {
+      this._noteSyncIntervalId = window.setInterval(() => {
         this.syncNotesNow(false).catch(error => new Notice(`NOTE 自动同步失败：${error.message}`));
-      }, minutes * 60 * 1000));
+      }, minutes * 60 * 1000);
+      this.registerInterval(this._noteSyncIntervalId);
     }
+  }
+
+  getNoteSyncIssues() {
+    const projectId = this.settings.noteSyncProjectId;
+    const issues = [];
+    const seenPaths = new Set();
+    for (const record of this.settings.noteSyncRecords || []) {
+      if (!record || !record.noteId) continue;
+      if (projectId && record.projectId && record.projectId !== projectId) continue;
+      const reasons = [];
+      if (record.conflict) reasons.push('双向修改冲突，待手工整理');
+      if (record.missing) reasons.push('滴答端未找到该 NOTE（本地文件保留）');
+      if (record.lastError) reasons.push(record.lastError);
+      if (reasons.length) {
+        issues.push({
+          title: record.lastSyncedTitle || basenameOfPath(record.path),
+          path: record.path || '',
+          reason: reasons.join('；'),
+        });
+        if (record.path) seenPaths.add(record.path);
+      }
+    }
+    for (const extra of this._lastNoteSyncErrors || []) {
+      if (extra && (!extra.path || !seenPaths.has(extra.path))) {
+        issues.push(extra);
+      }
+    }
+    return issues;
   }
 
   updateStatusBar() {
     if (!this.statusBarItem) return;
     const last = this.settings.lastNoteSyncAt ? new Date(this.settings.lastNoteSyncAt) : null;
     const pad = number => String(number).padStart(2, '0');
-    this.statusBarItem.setText(last && !Number.isNaN(last.getTime())
+    const baseText = last && !Number.isNaN(last.getTime())
       ? `滴答笔记 ${pad(last.getHours())}:${pad(last.getMinutes())}`
-      : '滴答笔记');
+      : '滴答笔记';
+    const issues = this.getNoteSyncIssues();
+    this.statusBarItem.setText(issues.length ? `${baseText} · ${issues.length}异常` : baseText);
+    this.statusBarItem.setAttribute(
+      'aria-label',
+      issues.length
+        ? `点击同步滴答 NOTE（${issues.length} 项异常：${issues.slice(0, 3).map(i => `${i.title}：${i.reason}`).join('；')}）`
+        : '点击同步滴答 NOTE'
+    );
   }
 
   onunload() {
@@ -3351,6 +3502,10 @@ class DidaObsidianPlugin extends Plugin {
     if (this._startupSyncTimer !== null && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
       window.clearTimeout(this._startupSyncTimer);
       this._startupSyncTimer = null;
+    }
+    if (this._noteSyncIntervalId !== null && typeof window !== 'undefined' && typeof window.clearInterval === 'function') {
+      window.clearInterval(this._noteSyncIntervalId);
+      this._noteSyncIntervalId = null;
     }
     this.viewRefreshers.clear();
     this.syncStateListeners?.clear();
@@ -4052,6 +4207,41 @@ class DidaObsidianPlugin extends Plugin {
     return normalizePath(this.settings.noteSyncFolder || DEFAULT_SETTINGS.noteSyncFolder).replace(/^\/+|\/+$/g, '');
   }
 
+  getVaultName() {
+    if (typeof this.app?.vault?.getName === 'function') {
+      return String(this.app.vault.getName() || '').trim();
+    }
+    return '';
+  }
+
+  toRemoteNoteContent(localContent) {
+    const text = String(localContent ?? '');
+    if (!this.settings.noteConvertWikilinksToUri) return text;
+    return wikilinksToObsidianUri(text, this.getVaultName());
+  }
+
+  toLocalNoteContent(remoteContent) {
+    const text = String(remoteContent ?? '');
+    if (!this.settings.noteConvertWikilinksToUri) return text;
+    return obsidianUriToWikilinks(text, this.getVaultName());
+  }
+
+  async createAndResolveNote(projectId, title, content, knownIds = new Set()) {
+    const created = await this.api.createNote({ title, projectId, content });
+    if (created && created.id) return created;
+    // Some successful Create Task/NOTE responses return 201 No Content; look up once before failing.
+    const notes = await this.api.getNotes(projectId);
+    const expectedHash = hashText(content);
+    const match = notes.find(item => {
+      if (!item || !item.id || knownIds.has(item.id)) return false;
+      if (String(item.title || '').trim() !== String(title || '').trim()) return false;
+      const body = typeof item.content === 'string' ? item.content : (typeof item.desc === 'string' ? item.desc : '');
+      return hashText(body) === expectedHash;
+    });
+    if (match) return match;
+    throw new Error('滴答未返回新 NOTE 的 ID；请先到滴答清单确认是否已创建，避免重复上传。');
+  }
+
   buildRenamedNotePath(folder, currentPath, newTitle) {
     // A remote title change renames only the mapped file; the mapping keeps pointing at it.
     const clean = String(newTitle || '').replace(/\.md$/i, '').replace(/[\\/:*?"<>|]/g, '-').trim();
@@ -4119,23 +4309,31 @@ class DidaObsidianPlugin extends Plugin {
     const notes = await this.api.getNotes(projectId);
     const seen = new Set();
     const messages = [];
+    const extraErrors = [];
     let created = 0, updated = 0, pushed = 0, conflicts = 0;
 
     for (const note of notes) {
       if (!note || !note.id) continue;
       seen.add(note.id);
       const remoteTitle = String(note.title || '').trim() || '未命名笔记';
-      // A missing content field is not an empty body: skip instead of treating it as blank.
-      const remoteContent = typeof note.content === 'string' ? note.content : (typeof note.desc === 'string' ? note.desc : null);
-      if (remoteContent === null) {
-        messages.push(`${remoteTitle}：滴答未返回正文，本轮跳过。`);
-        continue;
-      }
+      const hasExplicitBody = typeof note.content === 'string' || typeof note.desc === 'string';
+      const explicitBody = typeof note.content === 'string' ? note.content : (typeof note.desc === 'string' ? note.desc : null);
 
       let record = records.find(item => item && item.noteId === note.id);
       if (!record) {
-        const path = await this.createUniqueNoteFile(folder, remoteTitle, remoteContent);
-        record = { noteId: note.id, projectId, path, lastSyncedHash: hashText(remoteContent), lastSyncedTitle: remoteTitle };
+        // Brand-new remote notes with an empty body often omit content/desc in Dida API; import as ''.
+        const rawRemoteContent = hasExplicitBody ? explicitBody : '';
+        const localImported = this.toLocalNoteContent(rawRemoteContent);
+        const path = await this.createUniqueNoteFile(folder, remoteTitle, localImported);
+        record = {
+          noteId: note.id,
+          projectId,
+          path,
+          lastSyncedHash: hashText(localImported),
+          lastSyncedRemoteHash: hashText(rawRemoteContent),
+          lastSyncedTitle: remoteTitle,
+          lastSyncedBasename: basenameOfPath(path),
+        };
         records.push(record);
         // Persist each mapping immediately: a later failure must not re-import this NOTE.
         await this.saveSettings();
@@ -4146,13 +4344,18 @@ class DidaObsidianPlugin extends Plugin {
       const file = this.app.vault.getAbstractFileByPath(record.path);
       if (!(file instanceof TFile)) {
         // The local file is gone; the remote NOTE must survive. Re-import it as a new file.
-        const path = await this.createUniqueNoteFile(folder, remoteTitle, remoteContent);
+        const rawRemoteContent = hasExplicitBody ? explicitBody : '';
+        const localImported = this.toLocalNoteContent(rawRemoteContent);
+        const path = await this.createUniqueNoteFile(folder, remoteTitle, localImported);
         record.path = path;
-        record.lastSyncedHash = hashText(remoteContent);
+        record.lastSyncedHash = hashText(localImported);
+        record.lastSyncedRemoteHash = hashText(rawRemoteContent);
         record.lastSyncedTitle = remoteTitle;
+        record.lastSyncedBasename = basenameOfPath(path);
         record.missing = false;
         record.conflict = false;
         delete record.conflictMergedHash;
+        delete record.lastError;
         await this.saveSettings();
         created++;
         messages.push(`${remoteTitle}：本地文件已丢失，已从滴答重新导入。`);
@@ -4160,16 +4363,43 @@ class DidaObsidianPlugin extends Plugin {
       }
 
       const localContent = await this.app.vault.read(file);
+      const emptyHash = hashText('');
+      let rawRemoteContent = explicitBody;
+      if (rawRemoteContent === null) {
+        if (localContent === '' || record.lastSyncedHash === emptyHash || record.lastSyncedRemoteHash === emptyHash) {
+          rawRemoteContent = '';
+        } else {
+          record.lastError = '滴答未返回正文，为保护本地非空内容，本轮跳过';
+          await this.saveSettings();
+          messages.push(`${remoteTitle}：${record.lastError}。`);
+          continue;
+        }
+      }
+
       const localHash = hashText(localContent);
-      const remoteHash = hashText(remoteContent);
-      const baseline = record.lastSyncedHash;
-      let localChanged = localHash !== baseline;
-      let remoteChanged = remoteHash !== baseline;
+      const remoteRawHash = hashText(rawRemoteContent);
+      const remoteAsLocal = this.toLocalNoteContent(rawRemoteContent);
+      const remoteAsLocalHash = hashText(remoteAsLocal);
+      const expectedRemoteContent = this.toRemoteNoteContent(localContent);
+      const expectedRemoteHash = hashText(expectedRemoteContent);
+
+      const localBaseline = record.lastSyncedHash;
+      const remoteBaseline = record.lastSyncedRemoteHash || record.lastSyncedHash;
+      let localChanged = localHash !== localBaseline;
+      let remoteChanged = remoteRawHash !== remoteBaseline;
+
+      const localTitle = file.basename;
+      const baselineTitle = record.lastSyncedTitle || remoteTitle;
+      const baselineBasename = record.lastSyncedBasename || basenameOfPath(record.path);
+      const localTitleChanged = record.lastSyncedBasename
+        ? localTitle !== baselineBasename
+        : (localTitle !== baselineTitle && !localTitle.startsWith(`${baselineTitle} (`));
+      const remoteTitleChanged = remoteTitle !== baselineTitle;
 
       if (record.conflict) {
         const uneditedConflict = record.conflictMergedHash
           ? localHash === record.conflictMergedHash
-          : localHash === baseline;
+          : localHash === localBaseline;
         if (uneditedConflict) {
           // A previous conflict is still waiting to be tidied by hand; do not touch either side.
           messages.push(`${remoteTitle}：上次同步的冲突尚未整理，本轮跳过。`);
@@ -4182,33 +4412,40 @@ class DidaObsidianPlugin extends Plugin {
         }
       }
 
-      if (localHash === remoteHash && (localChanged || remoteChanged || record.conflict)) {
-        record.lastSyncedHash = remoteHash;
-        record.lastSyncedTitle = remoteTitle;
+      if (localHash === remoteAsLocalHash && (localChanged || remoteChanged || record.conflict)) {
+        localChanged = false;
+        remoteChanged = false;
+        record.lastSyncedHash = localHash;
+        record.lastSyncedRemoteHash = remoteRawHash;
         record.conflict = false;
         delete record.conflictMergedHash;
+        delete record.lastError;
         await this.saveSettings();
-        continue;
       }
 
       if (localChanged && remoteChanged) {
         // Both sides moved: keep both contents, never pick a winner automatically.
-        const merged = `${remoteContent}\n\n【dida 冲突】本地与滴答笔记同时修改，双方内容均保留在下方；整理完成后请删除本提示。\n\n${localContent}\n`;
+        const merged = `${remoteAsLocal}\n\n【dida 冲突】本地与滴答笔记同时修改，双方内容均保留在下方；整理完成后请删除本提示。\n\n${localContent}\n`;
         let concurrent = false;
         await this.app.vault.process(file, current => {
           if (hashText(current) !== localHash) { concurrent = true; return current; }
           return merged;
         });
         if (concurrent) {
+          record.lastError = '同步期间文件又被编辑，本轮跳过';
+          await this.saveSettings();
           messages.push(`${remoteTitle}：同步期间文件又被编辑，本轮跳过，请稍后重试。`);
           continue;
         }
-        // Anchor lastSyncedHash to remoteHash and store conflictMergedHash separately so
+        // Anchor baselines to remote content and store conflictMergedHash separately so
         // editing the merged file pushes cleanly unless remote also changes again.
-        record.lastSyncedHash = remoteHash;
+        record.lastSyncedHash = remoteAsLocalHash;
+        record.lastSyncedRemoteHash = remoteRawHash;
         record.conflictMergedHash = hashText(merged);
         record.lastSyncedTitle = remoteTitle;
+        record.lastSyncedBasename = basenameOfPath(record.path);
         record.conflict = true;
+        delete record.lastError;
         await this.saveSettings();
         conflicts++;
         messages.push(`${remoteTitle}：本地与滴答笔记同时修改，已保留双方内容。`);
@@ -4220,48 +4457,117 @@ class DidaObsidianPlugin extends Plugin {
         let concurrent = false;
         await this.app.vault.process(file, current => {
           if (hashText(current) !== localHash) { concurrent = true; return current; }
-          return remoteContent;
+          return remoteAsLocal;
         });
         if (concurrent) {
+          record.lastError = '同步期间文件又被编辑，本轮跳过';
+          await this.saveSettings();
           messages.push(`${remoteTitle}：同步期间文件又被编辑，本轮跳过，请稍后重试。`);
           continue;
         }
-        if (remoteTitle !== record.lastSyncedTitle) {
+        if (remoteTitleChanged && !localTitleChanged) {
           record.path = await this.renameNoteFile(record.path, this.buildRenamedNotePath(folder, record.path, remoteTitle));
         }
-        record.lastSyncedHash = remoteHash;
+        record.lastSyncedHash = remoteAsLocalHash;
+        record.lastSyncedRemoteHash = remoteRawHash;
         record.lastSyncedTitle = remoteTitle;
+        record.lastSyncedBasename = basenameOfPath(record.path);
         record.conflict = false;
         delete record.conflictMergedHash;
+        delete record.lastError;
         await this.saveSettings();
         updated++;
         continue;
       }
 
-      if (localChanged) {
-        // Local moved while remote sits at the baseline: push only losslessly convertible content.
+      const formatChanged = expectedRemoteHash !== remoteRawHash;
+      const shouldPushLocalTitle = localTitleChanged && !remoteTitleChanged;
+      if (localChanged || shouldPushLocalTitle || formatChanged) {
+        // Local moved (or title/link-format changed) while remote sits at baseline: push safely.
         const blocked = hasUnsupportedNoteMarkdown(localContent);
         if (blocked.length) {
+          record.lastError = `包含暂不支持的内容（${blocked.join('、')}），未上传`;
+          await this.saveSettings();
           messages.push(`${remoteTitle}：本地包含暂不支持的内容（${blocked.join('、')}），未上传，原文保留。`);
           continue;
         }
-        await this.api.updateNote(note, localContent, remoteTitle);
+        const targetTitle = shouldPushLocalTitle ? localTitle : remoteTitle;
+        if (localTitleChanged && remoteTitleChanged && localTitle !== remoteTitle) {
+          messages.push(`${remoteTitle}：本地与滴答标题同时修改，已保留滴答标题「${remoteTitle}」并继续同步正文。`);
+        }
+        await this.api.updateNote(note, expectedRemoteContent, targetTitle);
         // Only advance the baseline after Dida confirms the exact submitted content.
-        await this.api.verifyNoteUpdate(projectId, note.id, remoteTitle, localContent);
+        await this.api.verifyNoteUpdate(projectId, note.id, targetTitle, expectedRemoteContent);
+        if (remoteTitleChanged && !localTitleChanged) {
+          record.path = await this.renameNoteFile(record.path, this.buildRenamedNotePath(folder, record.path, remoteTitle));
+        }
         record.lastSyncedHash = localHash;
-        record.lastSyncedTitle = remoteTitle;
+        record.lastSyncedRemoteHash = expectedRemoteHash;
+        record.lastSyncedTitle = targetTitle;
+        record.lastSyncedBasename = basenameOfPath(record.path);
         record.conflict = false;
         delete record.conflictMergedHash;
+        delete record.lastError;
         await this.saveSettings();
         pushed++;
         continue;
       }
 
       // Content unchanged on both sides; only the remote title may have moved.
-      if (remoteTitle !== record.lastSyncedTitle) {
+      if (remoteTitleChanged && !localTitleChanged) {
         record.path = await this.renameNoteFile(record.path, this.buildRenamedNotePath(folder, record.path, remoteTitle));
         record.lastSyncedTitle = remoteTitle;
+        record.lastSyncedBasename = basenameOfPath(record.path);
+        delete record.lastError;
         await this.saveSettings();
+      } else if (record.lastError || !record.lastSyncedRemoteHash || !record.lastSyncedBasename) {
+        record.lastSyncedRemoteHash = remoteRawHash;
+        record.lastSyncedBasename = basenameOfPath(record.path);
+        delete record.lastError;
+        await this.saveSettings();
+      }
+    }
+
+    // Auto-upload newly created local Markdown notes inside noteSyncFolder (never scans the rest of the vault).
+    if (this.settings.noteAutoUploadNewInFolder !== false && typeof this.app?.vault?.getMarkdownFiles === 'function') {
+      const mappedPaths = new Set(
+        records
+          .filter(item => item && item.path && (!item.projectId || item.projectId === projectId))
+          .map(item => normalizePath(item.path))
+      );
+      const isInsideSyncFolder = filePath => {
+        const norm = normalizePath(filePath);
+        if (!folder) return !norm.includes('/');
+        return norm.startsWith(`${folder}/`);
+      };
+      const localFiles = this.app.vault.getMarkdownFiles().filter(f => f && f.path && isInsideSyncFolder(f.path));
+      for (const localFile of localFiles) {
+        const normPath = normalizePath(localFile.path);
+        if (mappedPaths.has(normPath)) continue;
+        const localContent = await this.app.vault.read(localFile);
+        const blocked = hasUnsupportedNoteMarkdown(localContent);
+        if (blocked.length) {
+          const reason = `包含暂不支持的内容（${blocked.join('、')}），未上传`;
+          messages.push(`${localFile.basename}：${reason}，原文保留。`);
+          extraErrors.push({ title: localFile.basename, path: localFile.path, reason });
+          continue;
+        }
+        const remotePayload = this.toRemoteNoteContent(localContent);
+        const createdNote = await this.createAndResolveNote(projectId, localFile.basename, remotePayload, seen);
+        const record = {
+          noteId: createdNote.id,
+          projectId,
+          path: localFile.path,
+          lastSyncedHash: hashText(localContent),
+          lastSyncedRemoteHash: hashText(remotePayload),
+          lastSyncedTitle: localFile.basename,
+          lastSyncedBasename: localFile.basename,
+        };
+        records.push(record);
+        seen.add(createdNote.id);
+        mappedPaths.add(normPath);
+        await this.saveSettings();
+        pushed++;
       }
     }
 
@@ -4281,6 +4587,7 @@ class DidaObsidianPlugin extends Plugin {
       }
     }
 
+    this._lastNoteSyncErrors = extraErrors;
     this.settings.lastNoteSyncAt = new Date().toISOString();
     await this.saveSettings();
     this.updateStatusBar();
@@ -4312,14 +4619,21 @@ class DidaObsidianPlugin extends Plugin {
       new Notice(`无法上传：笔记包含暂不支持的内容（${blocked.join('、')}）。请先整理为受支持的普通 Markdown。`);
       return;
     }
-    const created = await this.api.createNote({ title: file.basename, projectId, content });
-    const noteId = created && created.id;
-    if (!noteId) {
-      throw new Error('滴答未返回新 NOTE 的 ID；请先到滴答清单确认是否已创建，避免重复上传。');
-    }
-    const record = { noteId, projectId, path: file.path, lastSyncedHash: hashText(content), lastSyncedTitle: file.basename };
+    const remotePayload = this.toRemoteNoteContent(content);
+    const knownIds = new Set(records.map(r => r?.noteId).filter(Boolean));
+    const created = await this.createAndResolveNote(projectId, file.basename, remotePayload, knownIds);
+    const record = {
+      noteId: created.id,
+      projectId,
+      path: file.path,
+      lastSyncedHash: hashText(content),
+      lastSyncedRemoteHash: hashText(remotePayload),
+      lastSyncedTitle: file.basename,
+      lastSyncedBasename: file.basename,
+    };
     records.push(record);
     await this.saveSettings();
+    this.updateStatusBar();
     new Notice(`已上传为滴答 NOTE：${file.basename}`);
   }
 }
@@ -4339,6 +4653,8 @@ DidaObsidianPlugin.__test = {
   formatRepeatRule,
   hashText,
   hasUnsupportedNoteMarkdown,
+  wikilinksToObsidianUri,
+  obsidianUriToWikilinks,
   sanitizeProjectColor,
   normalizeTaskTags,
   resolveSummaryDateRange,

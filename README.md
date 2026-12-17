@@ -32,9 +32,10 @@ Dida Calendar is a lightweight, native-feeling Dida365 / TickTick calendar and t
 - Archives completed tasks for the selected week grouped by project list inside `<!-- dida:weekly-completed:start -->` / `<!-- dida:weekly-completed:end -->` markers without touching surrounding manual notes.
 
 ### Two-Way Dida NOTE Sync
-- Syncs only a single user-chosen `NOTE` project list into a dedicated vault folder (default `滴答同步/笔记/`).
-- Tracks each note by remote NOTE ID, file path, and last common content hash; supports background auto-sync and quick sync from the status bar.
-- Preserves both sides on simultaneous edits without silent overwrites; skips uploading local files containing unsupported Obsidian-specific syntax (wikilinks, embeds, local images, YAML frontmatter, callouts, tables, code blocks, etc.) while keeping local content intact.
+- Syncs only a single user-chosen `NOTE` project list into a dedicated vault folder (default `滴答同步/笔记/`), and optionally auto-uploads newly created Markdown files inside that sync folder without scanning the rest of the vault.
+- Tracks each note by remote NOTE ID, file path, title, and content hash; supports two-way title renames, background auto-sync, status-bar quick sync, and an abnormal-note status list in settings.
+- Optional setting to convert Obsidian `[[wikilinks]]` into clickable `obsidian://open?...` links on upload so you can jump straight back to Obsidian from Dida365 / TickTick, automatically restoring `[[wikilinks]]` on pull.
+- Preserves both sides on simultaneous edits without silent overwrites; skips uploading local files containing un-uploadable local embeds/images (`![[...]]`, local image paths) or unrendered Templater tags while keeping local content intact.
 
 ## Installation
 
